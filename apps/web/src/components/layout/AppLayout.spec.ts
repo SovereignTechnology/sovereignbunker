@@ -11,10 +11,27 @@ vi.mock('@/composables/useActivityStream', () => ({
   connectActivityStream: (h: unknown) => connectActivityStream(h),
 }));
 
-const routeState = { name: 'dashboard' as string, path: '/dashboard' };
+const routeState = {
+  name: 'dashboard' as string,
+  path: '/dashboard',
+  fullPath: '/dashboard',
+};
+const push = vi.fn();
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: (...a: unknown[]) => push(...a) }),
+}));
+
+type AlertHooks = {
+  open: (path: string) => void;
+  looking: () => boolean;
+  signedOut: () => void;
+};
+const startAlerts = vi.fn((_hooks: AlertHooks) => undefined);
+const stopAlerts = vi.fn();
+vi.mock('@/stores/desktopAlerts', () => ({
+  startDesktopAlerts: (h: AlertHooks) => startAlerts(h),
+  stopDesktopAlerts: () => stopAlerts(),
 }));
 
 import AppLayout from './AppLayout.vue';
@@ -190,5 +207,79 @@ describe('AppLayout: approvals badge and watch', () => {
     expect(w.find('[data-testid="approvals-badge"]').exists()).toBe(false);
     expect(w.text()).toContain('page');
     w.unmount();
+  });
+
+  describe('desktop alerts', () => {
+    beforeEach(() => {
+      startAlerts.mockClear();
+      stopAlerts.mockClear();
+      push.mockClear();
+      routeState.fullPath = '/dashboard';
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const hooksOf = () => {
+      const hooks = startAlerts.mock.calls[0]?.[0];
+      if (!hooks) throw new Error('alerts were not started');
+      return hooks;
+    };
+
+    it('run for a signed-in session only, and stop with it', async () => {
+      const w = mountLayout();
+      expect(startAlerts).not.toHaveBeenCalled();
+      signedIn();
+      await flushPromises();
+      expect(startAlerts).toHaveBeenCalledTimes(1);
+      stopAlerts.mockClear();
+      signedOut();
+      await flushPromises();
+      expect(stopAlerts).toHaveBeenCalled();
+      w.unmount();
+    });
+
+    it('stop when the layout goes away', () => {
+      signedIn();
+      const w = mountLayout();
+      stopAlerts.mockClear();
+      w.unmount();
+      expect(stopAlerts).toHaveBeenCalled();
+    });
+
+    it('open a page in the app', () => {
+      signedIn();
+      const w = mountLayout();
+      hooksOf().open('/approvals/abc');
+      expect(push).toHaveBeenCalledWith('/approvals/abc');
+      w.unmount();
+    });
+
+    it('count as looking only on the Approvals page, in the tab in front', () => {
+      signedIn();
+      const w = mountLayout();
+      const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      expect(hooksOf().looking()).toBe(false);
+      routeState.name = 'approvals';
+      expect(hooksOf().looking()).toBe(true);
+      visible.mockReturnValue('hidden');
+      expect(hooksOf().looking()).toBe(false);
+      visible.mockReturnValue('visible');
+      focus.mockReturnValue(false);
+      expect(hooksOf().looking()).toBe(false);
+      w.unmount();
+    });
+
+    it('send an ended session to the login page, and back here after it', () => {
+      signedIn();
+      const w = mountLayout();
+      routeState.fullPath = '/approvals/abc';
+      hooksOf().signedOut();
+      expect(push).toHaveBeenCalledWith({
+        name: 'login',
+        query: { redirect: '/approvals/abc' },
+      });
+      w.unmount();
+    });
   });
 });

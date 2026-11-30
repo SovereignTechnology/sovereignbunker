@@ -10,6 +10,7 @@ import {
   type PermissionDescriptor,
 } from '@bunker46/shared-types';
 import { api } from '@/lib/api';
+import { approvalWhat } from '@/lib/approvalLabels';
 import {
   $approvals,
   $approvalsError,
@@ -19,6 +20,7 @@ import {
 import Button from '@/components/ui/Button.vue';
 import Card from '@/components/ui/Card.vue';
 import Badge from '@/components/ui/Badge.vue';
+import DesktopAlertsToggle from '@/components/DesktopAlertsToggle.vue';
 import PubkeyDisplay from '@/components/PubkeyDisplay.vue';
 
 const route = useRoute();
@@ -108,24 +110,6 @@ const focusGone = computed(
     !answered.value[focusToken.value],
 );
 
-const KIND_LABELS: Record<number, string> = {
-  0: 'Update your profile',
-  1: 'Publish a note',
-  3: 'Update your follow list',
-  4: 'Send an encrypted direct message',
-  5: 'Ask relays to delete events',
-  7: 'React to a note',
-  22242: 'Authenticate to a relay',
-  24133: 'Sign a remote-signer message',
-  [LOGIN_EVENT_KIND]: 'Sign in to a website (HTTP auth)',
-};
-const METHOD_LABELS: Record<string, string> = {
-  nip04_encrypt: 'Encrypt a message (NIP-04)',
-  nip04_decrypt: 'Decrypt a message (NIP-04)',
-  nip44_encrypt: 'Encrypt a message (NIP-44)',
-  nip44_decrypt: 'Decrypt a message (NIP-44)',
-};
-
 const isLogin = (a: PendingApprovalDto) => a.method === 'sign_event' && a.kind === LOGIN_EVENT_KIND;
 const asPermission = (a: PendingApprovalDto): PermissionDescriptor => ({
   method: a.method as PermissionDescriptor['method'],
@@ -157,10 +141,6 @@ function alwaysRisk(a: PendingApprovalDto): string {
   return 'encrypt any message with your key, to anyone';
 }
 
-const what = (a: PendingApprovalDto) =>
-  a.method === 'sign_event'
-    ? (KIND_LABELS[a.kind ?? -1] ?? 'Sign an event')
-    : (METHOD_LABELS[a.method] ?? a.method);
 const permission = (a: PendingApprovalDto) => (a.kind != null ? `${a.method}:${a.kind}` : a.method);
 const secondsLeft = (a: PendingApprovalDto) =>
   isGone(a) ? 0 : Math.max(0, Math.ceil((Date.parse(a.expiresAt) - now.value) / 1000));
@@ -266,6 +246,8 @@ function askOnce(a: PendingApprovalDto) {
       refused.
     </p>
 
+    <DesktopAlertsToggle />
+
     <p v-if="error" class="text-sm text-destructive mb-4" role="alert">
       {{ error }}
     </p>
@@ -350,7 +332,7 @@ function askOnce(a: PendingApprovalDto) {
           </div>
 
           <p class="font-medium">
-            {{ what(a) }}
+            {{ approvalWhat(a) }}
           </p>
           <p class="text-xs font-mono text-muted-foreground mb-3">
             {{ permission(a) }}
