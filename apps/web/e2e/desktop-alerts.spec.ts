@@ -4,21 +4,32 @@ import { registerAndLogin } from './helpers.js';
 
 type Shown = { title: string; body: string; closed: boolean };
 
-/** Record what the page shows, around the browser's own Notification. */
+/**
+ * Stand in for the browser's Notification, and record what the page shows. Headless Chromium refuses
+ * notifications whatever the context was granted, so the popup itself cannot be tested here.
+ */
 async function recordAlerts(page: Page) {
   await page.addInitScript(() => {
-    const log: Array<{ title: string; body: string; closed: boolean; n: Notification }> = [];
-    const Real = window.Notification;
-    class Recorded extends Real {
-      constructor(title: string, options?: NotificationOptions) {
-        super(title, options);
-        log.push({ title, body: options?.body ?? '', closed: false, n: this });
+    const log: Array<{ title: string; body: string; closed: boolean; n: EventTarget }> = [];
+    class Recorded extends EventTarget {
+      static permission: NotificationPermission = 'default';
+      static requestPermission() {
+        sessionStorage.setItem('e2e-allowed', '1');
+        Recorded.permission = 'granted';
+        return Promise.resolve(Recorded.permission);
       }
-      override close() {
+      onclick: ((e: Event) => void) | null = null;
+      onclose: ((e: Event) => void) | null = null;
+      constructor(title: string, options?: NotificationOptions) {
+        super();
+        log.push({ title, body: options?.body ?? '', closed: false, n: this });
+        this.addEventListener('click', (e) => this.onclick?.(e));
+      }
+      close() {
         for (const e of log) if (e.n === this) e.closed = true;
-        super.close();
       }
     }
+    if (sessionStorage.getItem('e2e-allowed')) Recorded.permission = 'granted';
     Object.assign(window, { Notification: Recorded, __alerts: log });
   });
 }
@@ -47,9 +58,7 @@ const held = {
 test.describe('Desktop alerts', () => {
   test('a held request shows one alert, which opens it, and goes away with it', async ({
     page,
-    context,
   }) => {
-    await context.grantPermissions(['notifications']);
     await recordAlerts(page);
     let waiting: unknown[] = [];
     await page.route('**/api/approvals', (route) =>
@@ -75,7 +84,7 @@ test.describe('Desktop alerts', () => {
       ]);
 
     await page.evaluate(() => {
-      const [first] = (window as unknown as { __alerts: Array<{ n: Notification }> }).__alerts;
+      const [first] = (window as unknown as { __alerts: Array<{ n: EventTarget }> }).__alerts;
       first?.n.dispatchEvent(new Event('click', { cancelable: true }));
     });
     await expect(page).toHaveURL(new RegExp(`/approvals/${TOKEN}$`));
@@ -91,7 +100,6 @@ test.describe('Desktop alerts', () => {
     page,
     context,
   }) => {
-    await context.grantPermissions(['notifications']);
     await recordAlerts(page);
     await page.clock.install();
     await registerAndLogin(page);
