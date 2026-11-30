@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount, type VueWrapper } from '@vue/test-utils';
 import { DEFAULT_CONNECTION_PERMISSIONS } from '@bunker46/shared-types';
-import type { QrResult } from '@/lib/qrImage';
+import type * as QrImage from '@/lib/qrImage';
+
+type QrResult = QrImage.QrResult;
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -16,7 +18,7 @@ vi.mock('vue-router', () => ({
 vi.mock('@/composables/useActivityStream', () => ({ useActivityStream: () => undefined }));
 // Reading the image is tested in lib/qrImage.spec.ts; here it is only what comes out of it.
 vi.mock('@/lib/qrImage', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/qrImage')>()),
+  ...(await importOriginal<typeof QrImage>()),
   readNostrconnectQr: (image: Blob) => readQr(image),
 }));
 
