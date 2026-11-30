@@ -25,19 +25,22 @@ const fileInput = ref<HTMLInputElement>();
 const busy = ref(false);
 const error = ref('');
 const canReadClipboard = typeof navigator.clipboard?.read === 'function';
-// Only the newest image may fill the form: an older, slower read is dropped.
-let latest = 0;
+// Only the newest accepted image may fill the form.
+let latestScan = 0;
+let latestClipboard = 0;
 
-async function scan(image: Blob, mine?: number) {
+async function scan(image: Blob) {
   if (props.disabled) return;
-  mine ??= ++latest;
+  // A pending clipboard read must not replace an image accepted after that read began.
+  latestClipboard++;
+  const mine = ++latestScan;
   error.value = '';
   busy.value = true;
   emit('scanning');
   // Let the form take in that it was emptied, or the same URI coming back would not look new to it.
   await nextTick();
   const result = await readNostrconnectQr(image);
-  if (mine !== latest) return;
+  if (mine !== latestScan) return;
   busy.value = false;
   if ('uri' in result) emit('decoded', result.uri);
   else error.value = MESSAGES[result.failure];
@@ -66,23 +69,21 @@ function onPaste(event: ClipboardEvent) {
 }
 
 async function pasteFromClipboard() {
-  const mine = ++latest;
-  busy.value = false;
+  const mine = ++latestClipboard;
   error.value = '';
   try {
     const items = await navigator.clipboard.read();
-    if (mine !== latest) return;
+    if (mine !== latestClipboard) return;
     for (const item of items) {
       const type = item.types.find((t) => t.startsWith('image/'));
       if (!type) continue;
       const image = await item.getType(type);
-      if (mine === latest) await scan(image, mine);
+      if (mine === latestClipboard) return scan(image);
       return;
     }
     error.value = 'There is no image on the clipboard.';
   } catch {
-    if (mine !== latest) return;
-    busy.value = false;
+    if (mine !== latestClipboard) return;
     error.value = 'The browser did not allow that. Press Ctrl+V, or choose the image.';
   }
 }
@@ -98,7 +99,8 @@ function onFile(event: Event) {
 onMounted(() => document.addEventListener('paste', onPaste));
 onBeforeUnmount(() => {
   document.removeEventListener('paste', onPaste);
-  latest++;
+  latestScan++;
+  latestClipboard++;
 });
 </script>
 

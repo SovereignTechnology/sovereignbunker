@@ -263,6 +263,24 @@ describe('ConnectionsView: a screenshot of a nostrconnect:// QR code', () => {
     expect(uriValue(w)).toBe(SECOND);
   });
 
+  it('finishes scanning an image when the paste button finds only text', async () => {
+    clipboard(async () => [{ types: ['text/plain'] }]);
+    const w = await openImport();
+    const slow = deferred();
+    readQr.mockReturnValueOnce(slow.promise);
+    paste({ image: png() });
+    await flushPromises();
+
+    await button(w, 'Paste image')!.trigger('click');
+    await flushPromises();
+    expect(w.get('[role="status"]').text()).toContain('Reading the image');
+
+    slow.resolve({ uri: FIRST });
+    await flushPromises();
+    expect(uriValue(w)).toBe(FIRST);
+    expect(w.get('[data-testid="qr-error"]').text()).toContain('no image');
+  });
+
   it.each(['read', 'getType'] as const)(
     'discards a stale clipboard result during %s',
     async (step) => {
