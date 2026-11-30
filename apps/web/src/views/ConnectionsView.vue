@@ -14,6 +14,7 @@ import Badge from '@/components/ui/Badge.vue';
 import Input from '@/components/ui/Input.vue';
 import PubkeyDisplay from '@/components/PubkeyDisplay.vue';
 import PermissionPicker from '@/components/PermissionPicker.vue';
+import QrPasteBox from '@/components/QrPasteBox.vue';
 import { splitUriPermissions } from '@/lib/permissions';
 import {
   DEFAULT_CONNECTION_PERMISSIONS,
@@ -116,6 +117,23 @@ const importFlagged = ref<PermissionDescriptor[]>([]);
 const bunkerUri = ref('');
 const uriPreviewImage = ref('');
 const creating = ref(false);
+/** The name last filled in from a URI, as opposed to one the operator typed. */
+let nameFromUri = '';
+
+// A new QR code replaces the client on the form, so nothing of the previous one may stay behind:
+// the URI watcher only fills an empty name, and leaves the permissions alone when the URI is emptied.
+function onQrScanning() {
+  bunkerUri.value = '';
+  if (connectionName.value === nameFromUri) connectionName.value = '';
+  importPerms.value = freshDefaults();
+  importFlagged.value = [];
+  error.value = '';
+}
+
+function onQrDecoded(uri: string) {
+  // A URI the operator entered while the image was being read stays.
+  if (!bunkerUri.value) bunkerUri.value = uri;
+}
 
 async function loadConnectionsAndKeys() {
   try {
@@ -164,7 +182,7 @@ watch(bunkerUri, (uri) => {
     const url = new URL(withoutScheme);
     const name = url.searchParams.get('name');
     const image = url.searchParams.get('image');
-    if (name && !connectionName.value) connectionName.value = name;
+    if (name && !connectionName.value) connectionName.value = nameFromUri = name;
     if (image) uriPreviewImage.value = image;
     // Pre-select the kinds the app asks for. It is only a starting point: the operator sees every
     // entry in the picker below and decides what is actually granted. A wider ask (every kind, any
@@ -423,13 +441,15 @@ function statusVariant(status: string) {
     <Card v-if="mode === 'import'" class="mb-6">
       <h2 class="text-lg font-semibold mb-2">Use Nostrconnect URI</h2>
       <p class="text-sm text-muted-foreground mb-4">
-        Paste a <code class="text-primary">nostrconnect://</code> URI from a client app.
+        Paste a <code class="text-primary">nostrconnect://</code> URI from a client app, or a
+        screenshot of its QR code.
       </p>
       <div class="space-y-4">
         <div>
           <label class="text-sm font-medium mb-1.5 block">Nostrconnect URI</label>
           <Input v-model="bunkerUri" placeholder="nostrconnect://..." class="font-mono text-sm" />
         </div>
+        <QrPasteBox :disabled="creating" @scanning="onQrScanning" @decoded="onQrDecoded" />
 
         <!-- Image preview extracted from URI -->
         <div
