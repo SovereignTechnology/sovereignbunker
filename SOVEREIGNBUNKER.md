@@ -30,6 +30,10 @@ into `main` are done locally, never with GitHub's or GitLab's merge button.
   - repeated requests no longer pile up duplicate pending rows for the same method (a migration cleans
     existing duplicates and never drops a grant);
   - a refusal is logged as `DENIED`, not `ERROR`.
+- **QR screenshot import** (ours; not yet offered upstream). The "Use Nostrconnect URI" form also takes a
+  picture of a client's QR code: Ctrl+V, a paste button, or an image file. It is read in the browser (the
+  `qr` package), never uploaded, and only a `nostrconnect://` text is used. Nothing is created until the
+  operator presses Create Connection.
 - **Carried fixes** that we also offered upstream, listed newest first:
   - `connect` replies `ack` unless the request presents the connection's own secret. This is upstream
     PR #26; rust-nostr clients such as ngit 3.x need it to sign at all.

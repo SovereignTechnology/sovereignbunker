@@ -32,6 +32,7 @@
     "localforage": "^1.10.0",
     "nanostores": "^1.5.3",
     "nostr-tools": "^2.25.2",
+    "qr": "^0.7.2",
     "qrcode": "^1.5.4",
     "reka-ui": "^2.10.4",
     "tailwind-merge": "^3.7.0",
