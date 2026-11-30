@@ -117,14 +117,19 @@ const importFlagged = ref<PermissionDescriptor[]>([]);
 const bunkerUri = ref('');
 const uriPreviewImage = ref('');
 const creating = ref(false);
-/** The name last filled in from a URI, as opposed to one the operator typed. */
-let nameFromUri = '';
+/** Whether the current name was filled in from a URI. */
+let nameFromUri = false;
+
+function setConnectionName(name: string) {
+  nameFromUri = false;
+  connectionName.value = name;
+}
 
 // A new QR code replaces the client on the form, so nothing of the previous one may stay behind:
 // the URI watcher only fills an empty name, and leaves the permissions alone when the URI is emptied.
 function onQrScanning() {
   bunkerUri.value = '';
-  if (connectionName.value === nameFromUri) connectionName.value = '';
+  if (nameFromUri) setConnectionName('');
   importPerms.value = freshDefaults();
   importFlagged.value = [];
   error.value = '';
@@ -182,7 +187,10 @@ watch(bunkerUri, (uri) => {
     const url = new URL(withoutScheme);
     const name = url.searchParams.get('name');
     const image = url.searchParams.get('image');
-    if (name && !connectionName.value) connectionName.value = nameFromUri = name;
+    if (name && !connectionName.value) {
+      connectionName.value = name;
+      nameFromUri = true;
+    }
     if (image) uriPreviewImage.value = image;
     // Pre-select the kinds the app asks for. It is only a starting point: the operator sees every
     // entry in the picker below and decides what is actually granted. A wider ask (every kind, any
@@ -221,7 +229,7 @@ watch(generatedUri, async (uri) => {
 function reset() {
   mode.value = 'idle';
   // keep selectedKeyId so the default key stays selected
-  connectionName.value = '';
+  setConnectionName('');
   generatedUri.value = '';
   generatedUriQr.value = '';
   generating.value = false;
@@ -484,7 +492,11 @@ function statusVariant(status: string) {
         </div>
         <div>
           <label class="text-sm font-medium mb-1.5 block">Connection Name</label>
-          <Input v-model="connectionName" placeholder="e.g. My App" />
+          <Input
+            :model-value="connectionName"
+            placeholder="e.g. My App"
+            @update:model-value="setConnectionName"
+          />
         </div>
 
         <!-- What the app asked for is pre-selected; what is shown here is what gets granted. -->

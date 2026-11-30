@@ -15,7 +15,8 @@ export type QrFailure = 'unreadable' | 'no-code' | 'not-nostrconnect';
 export type QrResult = { uri: string } | { failure: QrFailure };
 
 /** Above this an image is scaled down first (the largest canvas iOS Safari will make). */
-const MAX_PIXELS = 4096 * 4096;
+const MAX_DIMENSION = 4096;
+const MAX_PIXELS = MAX_DIMENSION * MAX_DIMENSION;
 /** How long the decoder may keep retrying a hard image. A readable code returns well before. */
 const DECODE_TIME_LIMIT_MS = 2000;
 
@@ -39,7 +40,12 @@ async function imagePixels(image: Blob): Promise<QrPixels> {
   const bitmap = await createImageBitmap(image);
   const canvas = document.createElement('canvas');
   try {
-    const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (bitmap.width * bitmap.height)));
+    const scale = Math.min(
+      1,
+      Math.sqrt(MAX_PIXELS / (bitmap.width * bitmap.height)),
+      MAX_DIMENSION / bitmap.width,
+      MAX_DIMENSION / bitmap.height,
+    );
     const width = Math.max(1, Math.floor(bitmap.width * scale));
     const height = Math.max(1, Math.floor(bitmap.height * scale));
     canvas.width = width;

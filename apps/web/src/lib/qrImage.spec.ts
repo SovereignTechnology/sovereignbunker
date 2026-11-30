@@ -1,12 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { create } from 'qrcode';
 import { decodeQrPixels, nostrconnectFrom, readNostrconnectQr, type QrPixels } from './qrImage';
 
 // The codes are drawn from `qrcode` (an encoder unrelated to the decoder) into plain pixel buffers,
 // the way a screenshot holds them. The URI is shaped like a real client's, with made-up values.
+const secret = randomUUID();
 const URI =
   `nostrconnect://${'b'.repeat(64)}?relay=${encodeURIComponent('wss://relay.one.example')}` +
-  `&relay=${encodeURIComponent('wss://relay.two.example/nostr')}&secret=made-up-for-the-test` +
+  `&relay=${encodeURIComponent('wss://relay.two.example/nostr')}&secret=${secret}` +
   `&perms=${encodeURIComponent('sign_event:1,sign_event:7,nip44_encrypt')}` +
   `&name=Example%20Client&url=${encodeURIComponent('https://client.example')}`;
 
@@ -89,8 +91,8 @@ describe('decodeQrPixels', () => {
 describe('nostrconnectFrom', () => {
   it('takes only a nostrconnect:// text, trimmed', () => {
     expect(nostrconnectFrom(`  ${URI}\n`)).toBe(URI);
-    expect(nostrconnectFrom(`nsec1${'q'.repeat(58)}`)).toBeNull();
-    expect(nostrconnectFrom(`bunker://${'a'.repeat(64)}`)).toBeNull();
+    expect(nostrconnectFrom('an unrelated QR payload')).toBeNull();
+    expect(nostrconnectFrom('bunker://example')).toBeNull();
     expect(nostrconnectFrom('https://client.example/?u=nostrconnect://x')).toBeNull();
   });
 });
@@ -127,11 +129,12 @@ describe('readNostrconnectQr', () => {
   it('returns the URI and releases the bitmap', async () => {
     stubImage(screenshot(URI));
     expect(await readNostrconnectQr(image())).toEqual({ uri: URI });
+    expect(drawn).toEqual({ width: 1600, height: 900 });
     expect(close).toHaveBeenCalled();
   });
 
   it('never hands on a code that holds something else', async () => {
-    stubImage(screenshot(`nsec1${'q'.repeat(58)}`));
+    stubImage(screenshot('an unrelated QR payload'));
     expect(await readNostrconnectQr(image())).toEqual({ failure: 'not-nostrconnect' });
   });
 
@@ -145,10 +148,15 @@ describe('readNostrconnectQr', () => {
     expect(await readNostrconnectQr(image())).toEqual({ failure: 'unreadable' });
   });
 
-  it('scales a huge image down before reading it', async () => {
-    stubImage(blank(40, 30), { width: 8000, height: 6000 });
+  it.each([
+    { width: 8000, height: 6000 },
+    { width: 8192, height: 1024 },
+    { width: 1024, height: 8192 },
+  ])('scales a $width by $height image down before reading it', async ({ width, height }) => {
+    stubImage(blank(40, 30), { width, height });
     await readNostrconnectQr(image());
-    expect(drawn!.width * drawn!.height).toBeLessThanOrEqual(4096 * 4096);
-    expect(drawn!.width / drawn!.height).toBeCloseTo(8000 / 6000, 2);
+    expect(drawn!.width).toBeLessThanOrEqual(4096);
+    expect(drawn!.height).toBeLessThanOrEqual(4096);
+    expect(drawn!.width / drawn!.height).toBeCloseTo(width / height, 2);
   });
 });

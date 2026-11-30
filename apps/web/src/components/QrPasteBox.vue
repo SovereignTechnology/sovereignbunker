@@ -28,9 +28,9 @@ const canReadClipboard = typeof navigator.clipboard?.read === 'function';
 // Only the newest image may fill the form: an older, slower read is dropped.
 let latest = 0;
 
-async function scan(image: Blob) {
+async function scan(image: Blob, mine?: number) {
   if (props.disabled) return;
-  const mine = ++latest;
+  mine ??= ++latest;
   error.value = '';
   busy.value = true;
   emit('scanning');
@@ -51,11 +51,14 @@ function imageIn(data: DataTransfer | null): File | null {
 }
 
 function onPaste(event: ClipboardEvent) {
-  // Text goes where it was going, even if a picture came along with it (some programs add one of the
-  // copied text): a copied URI always, and any text that is being pasted into a field.
   const text = event.clipboardData?.getData('text/plain') ?? '';
-  const intoField = event.target instanceof Element && event.target.closest('input, textarea');
-  if (nostrconnectFrom(text) || (text && intoField)) return;
+  // Protect pasted URIs and text headed for a field. Elsewhere, screenshots can carry incidental text.
+  if (
+    text &&
+    (nostrconnectFrom(text) ||
+      (event.target instanceof Element && event.target.closest('input, textarea')))
+  )
+    return;
   const image = imageIn(event.clipboardData);
   if (!image) return;
   event.preventDefault();
@@ -63,14 +66,23 @@ function onPaste(event: ClipboardEvent) {
 }
 
 async function pasteFromClipboard() {
+  const mine = ++latest;
+  busy.value = false;
   error.value = '';
   try {
-    for (const item of await navigator.clipboard.read()) {
+    const items = await navigator.clipboard.read();
+    if (mine !== latest) return;
+    for (const item of items) {
       const type = item.types.find((t) => t.startsWith('image/'));
-      if (type) return await scan(await item.getType(type));
+      if (!type) continue;
+      const image = await item.getType(type);
+      if (mine === latest) await scan(image, mine);
+      return;
     }
     error.value = 'There is no image on the clipboard.';
   } catch {
+    if (mine !== latest) return;
+    busy.value = false;
     error.value = 'The browser did not allow that. Press Ctrl+V, or choose the image.';
   }
 }

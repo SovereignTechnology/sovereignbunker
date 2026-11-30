@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
@@ -41,9 +42,10 @@ test.describe('Connections Page', () => {
   testWithAuth(
     'should fill the nostrconnect form from a QR code image, chosen or pasted',
     async ({ loggedInPage: page }) => {
+      const secret = randomUUID();
       const uri = (name: string) =>
         `nostrconnect://${'b'.repeat(64)}?relay=${encodeURIComponent('wss://relay.example.com')}` +
-        `&secret=made-up-for-the-test&perms=${encodeURIComponent('sign_event:1')}&name=${name}`;
+        `&secret=${secret}&perms=${encodeURIComponent('sign_event:1')}&name=${name}`;
       const writes: string[] = [];
       page.on('request', (r) => {
         if (r.method() === 'POST' && /\/api\/(connections|bunker)/.test(r.url())) {

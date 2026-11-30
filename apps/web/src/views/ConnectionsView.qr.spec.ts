@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount, type VueWrapper } from '@vue/test-utils';
 import { DEFAULT_CONNECTION_PERMISSIONS } from '@bunker46/shared-types';
@@ -27,9 +28,10 @@ import { $approvalsCanAsk } from '@/stores/approvals';
 
 enableAutoUnmount(afterEach);
 
+const secret = randomUUID();
 const uri = (name: string, perms?: string) =>
   `nostrconnect://${'b'.repeat(64)}?relay=${encodeURIComponent('wss://relay.example.com')}` +
-  `&secret=s3cret&name=${name}` +
+  `&secret=${secret}&name=${name}` +
   (perms === undefined ? '' : `&perms=${encodeURIComponent(perms)}`);
 const FIRST = uri('First', 'sign_event:1,sign_event,nip44_decrypt');
 const SECOND = uri('Second');
@@ -50,9 +52,9 @@ function paste({ text = '', image }: { text?: string; image?: File }, target: No
   return event;
 }
 
-function deferred() {
-  let resolve!: (result: QrResult) => void;
-  const promise = new Promise<QrResult>((r) => (resolve = r));
+function deferred<T = QrResult>() {
+  let resolve!: (result: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 }
 
@@ -130,6 +132,17 @@ describe('ConnectionsView: a screenshot of a nostrconnect:// QR code', () => {
     expect(nameValue(w)).toBe('My phone');
   });
 
+  it('keeps the operator name when it matches a previous URI name', async () => {
+    const w = await openImport();
+    await pasteCode({ uri: FIRST });
+    const name = w.get('input[placeholder="e.g. My App"]');
+    await name.setValue('Edited');
+    await name.setValue('First');
+    await pasteCode({ uri: SECOND });
+    expect(uriValue(w)).toBe(SECOND);
+    expect(nameValue(w)).toBe('First');
+  });
+
   it('a code it cannot use empties the earlier client and says why', async () => {
     const w = await openImport();
     await pasteCode({ uri: FIRST });
@@ -202,6 +215,16 @@ describe('ConnectionsView: a screenshot of a nostrconnect:// QR code', () => {
     expect(uriValue(w)).toBe(SECOND);
   });
 
+  it('reads a screenshot with incidental clipboard text outside a field', async () => {
+    const w = await openImport();
+    const image = png();
+    readQr.mockResolvedValueOnce({ uri: SECOND });
+    expect(paste({ text: 'Screenshot', image }).defaultPrevented).toBe(true);
+    await flushPromises();
+    expect(readQr).toHaveBeenCalledWith(image);
+    expect(uriValue(w)).toBe(SECOND);
+  });
+
   it('stops listening when the form closes', async () => {
     const w = await openImport();
     await button(w, 'Cancel')!.trigger('click');
@@ -239,6 +262,36 @@ describe('ConnectionsView: a screenshot of a nostrconnect:// QR code', () => {
     expect(readQr).toHaveBeenCalledWith(image);
     expect(uriValue(w)).toBe(SECOND);
   });
+
+  it.each(['read', 'getType'] as const)(
+    'discards a stale clipboard result during %s',
+    async (step) => {
+      const pending = deferred<void>();
+      const image = png();
+      clipboard(async () => {
+        if (step === 'read') await pending.promise;
+        return [
+          {
+            types: ['image/png'],
+            getType: async () => {
+              if (step === 'getType') await pending.promise;
+              return image;
+            },
+          },
+        ];
+      });
+      const w = await openImport();
+      await button(w, 'Paste image')!.trigger('click');
+      await flushPromises();
+      await pasteCode({ uri: SECOND });
+
+      readQr.mockResolvedValueOnce({ uri: FIRST });
+      pending.resolve();
+      await flushPromises();
+      expect(readQr).toHaveBeenCalledTimes(1);
+      expect(uriValue(w)).toBe(SECOND);
+    },
+  );
 
   it('says so when the clipboard holds no image, or the browser refuses', async () => {
     const read = vi.fn<() => Promise<unknown>>();
