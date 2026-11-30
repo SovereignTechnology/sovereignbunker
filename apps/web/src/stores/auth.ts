@@ -90,7 +90,7 @@ const RENEW_AFTER = 0.75;
 /** When this tab got the token it holds, by this clock: the token's own times are the server's. */
 let tokenSince = Date.now();
 $auth.listen((state, before) => {
-  if (state.accessToken !== before.accessToken) tokenSince = Date.now();
+  if (state.accessToken !== before?.accessToken) tokenSince = Date.now();
 });
 
 /** Whose an access token is and how long it lives. Read for timing only: the server verifies it. */
