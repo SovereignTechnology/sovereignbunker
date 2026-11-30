@@ -110,6 +110,8 @@ let stops: Array<() => void> = [];
 /** Requests already alerted about, or seen on the page. Only ever those still waiting. */
 let announced = new Set<string>();
 let current: { alert: Notification; count: number } | null = null;
+/** The alert that says the session ended, until it is signed in again. */
+let ended: Notification | null = null;
 
 function closeAlert() {
   const open = current;
@@ -184,11 +186,12 @@ async function keepSignedIn() {
     void refreshApprovals();
   } else if (outcome === 'rejected') {
     // Never go quiet: alerts that stop without a word are worse than none.
-    show('Signed out of SovereignBunker', {
+    ended = show('Signed out of SovereignBunker', {
       body: 'Desktop alerts have stopped. Sign in again to get them.',
       tag: STATUS_TAG,
       requireInteraction: true,
     });
+    if (ended) ended.onclick = () => window.focus();
     h.signedOut();
   }
 }
@@ -197,6 +200,8 @@ async function keepSignedIn() {
 function startDesktopAlerts(h: AlertHooks) {
   if (hooks) return;
   hooks = h;
+  ended?.close();
+  ended = null;
   $alertsWanted.set(readWanted());
   syncPermission();
 

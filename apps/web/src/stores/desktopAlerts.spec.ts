@@ -365,8 +365,12 @@ describe('desktop alerts', () => {
         return 'rejected';
       });
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(last().title).toBe('Signed out of SovereignBunker');
+      const alert = last();
+      expect(alert.title).toBe('Signed out of SovereignBunker');
       expect(hooks.signedOut).toHaveBeenCalledTimes(1);
+      // Signed in again: it is no longer true.
+      startDesktopAlerts(hooks);
+      expect(alert.closed).toBe(true);
     });
   });
 });

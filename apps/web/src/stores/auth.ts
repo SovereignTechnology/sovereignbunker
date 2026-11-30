@@ -44,15 +44,32 @@ async function fetchProfile(accessToken: string): Promise<ProfileResult> {
 const SESSION_LOCK = 'bunker46-session';
 /** A call that hangs must not hold the lock, and with it every other tab, for long. */
 const SESSION_TIMEOUT_MS = 15_000;
+/** Longer than any call holds the lock: only a tab the browser suspended can keep it past this. */
+const LOCK_WAIT_MS = 20_000;
 
 /**
  * The cookie is shared by all tabs and a refresh token works ONCE: two tabs spending the same one at
  * the same time would leave one of them signed out, and a refresh that lands after a logout would
- * bring the session back. Without the Web Locks API (plain HTTP) this is a direct call.
+ * bring the session back. Without the Web Locks API (plain HTTP), or when no turn comes, this is a
+ * direct call: a page that never loads would be worse than the race.
  */
 async function withSessionLock<T>(fn: () => Promise<T>): Promise<T> {
   const locks = (globalThis.navigator as Navigator | undefined)?.locks;
-  return locks ? await locks.request(SESSION_LOCK, fn) : await fn();
+  if (!locks) return await fn();
+  let started = false;
+  try {
+    return await locks.request(
+      SESSION_LOCK,
+      { signal: AbortSignal.timeout(LOCK_WAIT_MS) },
+      async () => {
+        started = true;
+        return await fn();
+      },
+    );
+  } catch (err) {
+    if (started) throw err;
+    return await fn();
+  }
 }
 
 /** `rejected`: the server says there is no such session. `unavailable`: no answer worth acting on. */
@@ -94,12 +111,16 @@ $auth.listen((state, before) => {
 });
 
 /** Whose an access token is and how long it lives. Read for timing only: the server verifies it. */
-function tokenClaims(token: string): { sub?: string; lifetimeMs?: number } {
+function tokenClaims(token: string): { sub?: string; lifetimeMs?: number; needsTotp?: boolean } {
   try {
     const part = (token.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/');
-    const { sub, iat, exp } = JSON.parse(atob(part)) as Record<string, unknown>;
+    const { sub, iat, exp, totpEnabled, totpVerified } = JSON.parse(atob(part)) as Record<
+      string,
+      unknown
+    >;
     return {
       sub: typeof sub === 'string' ? sub : undefined,
+      needsTotp: totpEnabled === true && totpVerified === false,
       lifetimeMs:
         typeof iat === 'number' && typeof exp === 'number' && exp > iat
           ? (exp - iat) * 1000
@@ -120,8 +141,10 @@ async function renew(held: string): Promise<Renewal> {
   // Signed out, or in again, while this waited: nothing to renew.
   if (!stillHeld()) return 'not-due';
   if (outcome === 'unavailable') return 'unavailable';
+  const next = outcome === 'rejected' ? {} : tokenClaims(outcome.accessToken);
   // The cookie may be another user's by now (signed in from another tab): never swap users in place.
-  if (outcome === 'rejected' || tokenClaims(outcome.accessToken).sub !== tokenClaims(held).sub) {
+  // And a session from before two-factor was turned on gets a token that every call refuses.
+  if (outcome === 'rejected' || next.sub !== tokenClaims(held).sub || next.needsTotp) {
     $auth.set({ accessToken: null, user: null, requiresTotp: false });
     return 'rejected';
   }

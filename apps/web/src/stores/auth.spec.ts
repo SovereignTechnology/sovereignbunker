@@ -77,8 +77,12 @@ describe('AuthStore', () => {
   describe('renewIfDue()', () => {
     const MINUTE = 60_000;
     /** A 15-minute access token. Its own clock is nowhere near this one's, on purpose. */
-    const token = (sub: string, n: number) =>
-      ['h', btoa(JSON.stringify({ sub, iat: n, exp: n + 900 })).replace(/=+$/, ''), 's'].join('.');
+    const token = (sub: string, n: number, more: object = {}) =>
+      [
+        'h',
+        btoa(JSON.stringify({ sub, iat: n, exp: n + 900, ...more })).replace(/=+$/, ''),
+        's',
+      ].join('.');
     const held = token('u1', 1);
     const reply = (status: number, body: unknown = {}) => ({
       ok: status === 200,
@@ -172,6 +176,39 @@ describe('AuthStore', () => {
       expect($auth.get().accessToken).toBeNull();
     });
 
+    it('signs the tab out when two-factor was turned on since: its new token is refused everywhere', async () => {
+      vi.advanceTimersByTime(12 * MINUTE);
+      const locked = token('u1', 2, { totpEnabled: true, totpVerified: false });
+      fetchMock().mockResolvedValue(reply(200, { accessToken: locked }));
+      await expect(useAuthStore().renewIfDue()).resolves.toBe('rejected');
+      expect($auth.get().accessToken).toBeNull();
+    });
+
+    it('keeps a session that has passed two-factor', async () => {
+      vi.advanceTimersByTime(12 * MINUTE);
+      const passed = token('u1', 2, { totpEnabled: true, totpVerified: true });
+      fetchMock().mockResolvedValue(reply(200, { accessToken: passed }));
+      await expect(useAuthStore().renewIfDue()).resolves.toBe('renewed');
+    });
+
+    it('goes on without a turn when none comes (a suspended tab holds the lock)', async () => {
+      const request = vi.fn().mockRejectedValue(new DOMException('timed out', 'TimeoutError'));
+      vi.stubGlobal('navigator', { locks: { request } });
+      vi.advanceTimersByTime(12 * MINUTE);
+      fetchMock().mockResolvedValue(reply(200, { accessToken: token('u1', 2) }));
+      await expect(useAuthStore().renewIfDue()).resolves.toBe('renewed');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not spend the cookie twice when the call itself fails in its turn', async () => {
+      const request = vi.fn((_name: string, _options: object, fn: () => Promise<unknown>) => fn());
+      vi.stubGlobal('navigator', { locks: { request } });
+      vi.advanceTimersByTime(12 * MINUTE);
+      fetchMock().mockRejectedValue(new TypeError('Failed to fetch'));
+      await expect(useAuthStore().renewIfDue()).resolves.toBe('unavailable');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('asks once however many callers there are', async () => {
       vi.advanceTimersByTime(12 * MINUTE);
       fetchMock().mockResolvedValue(reply(200, { accessToken: token('u1', 2) }));
@@ -199,7 +236,7 @@ describe('AuthStore', () => {
 
     it('takes its turn among the tabs, and leaves the cookie alone if signed out while waiting', async () => {
       const turn = deferred();
-      const request = vi.fn(async (_name: string, fn: () => Promise<unknown>) => {
+      const request = vi.fn(async (_name: string, _options: object, fn: () => Promise<unknown>) => {
         await turn.promise;
         return fn();
       });
@@ -209,7 +246,11 @@ describe('AuthStore', () => {
       $auth.set({ accessToken: null, user: null, requiresTotp: false });
       turn.resolve(undefined);
       await expect(renewal).resolves.toBe('not-due');
-      expect(request).toHaveBeenCalledWith('bunker46-session', expect.any(Function));
+      expect(request).toHaveBeenCalledWith(
+        'bunker46-session',
+        { signal: expect.any(AbortSignal) },
+        expect.any(Function),
+      );
       expect(fetch).not.toHaveBeenCalled();
     });
   });
