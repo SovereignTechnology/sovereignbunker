@@ -15,8 +15,10 @@ import {
 } from '@lucide/vue';
 import { useAuthStore, $auth } from '@/stores/auth';
 import { $pendingApprovalCount, startApprovalWatch, stopApprovalWatch } from '@/stores/approvals';
+import { startDesktopAlerts, stopDesktopAlerts } from '@/stores/desktopAlerts';
 import { useUiStore, $ui } from '@/stores/ui';
 import { useSettingsStore } from '@/stores/settings';
+import { safeRedirectPath } from '@/lib/redirect';
 import Button from '@/components/ui/Button.vue';
 
 const route = useRoute();
@@ -39,12 +41,34 @@ const signedIn = computed(() => !!authState.value.accessToken && !authState.valu
 watch(
   signedIn,
   (ok) => {
-    if (ok) startApprovalWatch();
-    else stopApprovalWatch();
+    if (ok) {
+      startApprovalWatch();
+      startDesktopAlerts({
+        open: (path) => void router.push(path),
+        looking: () =>
+          route.name === 'approvals' &&
+          document.visibilityState === 'visible' &&
+          document.hasFocus(),
+        signedOut: onSessionEnded,
+      });
+    } else {
+      stopDesktopAlerts();
+      stopApprovalWatch();
+    }
   },
   { immediate: true },
 );
-onUnmounted(stopApprovalWatch);
+onUnmounted(() => {
+  stopDesktopAlerts();
+  stopApprovalWatch();
+});
+
+/** The session ended under an open tab (revoked, expired, signed out elsewhere). */
+function onSessionEnded() {
+  settingsStore.clear();
+  const redirect = safeRedirectPath(route.fullPath);
+  void router.push(redirect ? { name: 'login', query: { redirect } } : { name: 'login' });
+}
 
 const showLayout = computed(() => {
   const guestRoutes = ['login', 'register', '2fa-verify'];

@@ -34,6 +34,11 @@ into `main` are done locally, never with GitHub's or GitLab's merge button.
   picture of a client's QR code: Ctrl+V, a paste button, or an image file. It is read in the browser (the
   `qr` package), never uploaded, and only a `nostrconnect://` text is used. Nothing is created until the
   operator presses Create Connection.
+- **Desktop alerts** (ours; not yet offered upstream). Turned on per browser on the Approvals page, the web
+  app shows a browser notification when a request is held for the operator and the app is open in a tab. It
+  names the app and the kind of request, never the content, and cannot answer it. While it is on, an open
+  tab renews its own session, so that alerts do not stop when the access token runs out. There is no push
+  service and no server change.
 - **Carried fixes** that we also offered upstream, listed newest first:
   - `connect` replies `ack` unless the request presents the connection's own secret. This is upstream
     PR #26; rust-nostr clients such as ngit 3.x need it to sign at all.
@@ -51,7 +56,7 @@ merge conflict:
 - the `@bunker46/*` package names;
 - the database and role names;
 - environment variable keys;
-- browser storage keys (`bunker46-settings`, `bunker46-ui`);
+- browser storage keys (`bunker46-settings`, `bunker46-ui`, `bunker46-desktop-alerts`);
 - the event channel prefix;
 - the TOTP issuer and WebAuthn RP name (changing them would split existing authenticator entries);
 - the key-derivation salt `bunker46:encryption-key:v2`. Changing it makes every stored key
