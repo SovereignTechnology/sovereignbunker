@@ -200,7 +200,7 @@ By default a request the connection has no permission for is refused at once wit
 `Permission denied for sign_event kind:N`, and the request is filed in the connection's permissions as pending.
 
 A connection can instead be set to **ask** (`approvalMode: ASK`, "Ask me" when generating or importing a
-connection, or "Ask me instead of refusing" on its detail page). The signer then **holds** such a request:
+connection, where it starts on, or "Ask me instead of refusing" on its detail page). The signer then **holds** such a request:
 
 1. It sends the client one interim reply, `{"id": <request id>, "result": "auth_url", "error": "<PUBLIC_BASE_URL>/approvals/<token>"}`, and keeps the request waiting.
 2. You open that link (it needs your normal login, and 2FA if you use it) and choose **Allow once**, **Always allow** or **Deny** on the Approvals page. A badge in the navigation shows how many requests are waiting.

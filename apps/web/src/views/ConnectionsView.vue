@@ -101,12 +101,11 @@ const error = ref('');
 // What the operator grants, per form. Since the operator creates the connection they are authoritative:
 // these become its GRANTED permissions (default-deny for everything else). `ask` holds a request the
 // connection has no permission for, for the operator to decide on the Approvals page, instead of
-// refusing it. A generated bunker:// URI goes to any client, and not every client can wait for an
-// answer, so it starts off; an imported nostrconnect:// URI is a client the operator has already
-// chosen, so it starts on.
+// refusing it. Both forms start with it on. Not every client can wait for an answer (the picker says
+// so), but one that cannot is refused what it was not granted either way.
 const freshDefaults = (): PermissionDescriptor[] => [...DEFAULT_CONNECTION_PERMISSIONS];
 const generatePerms = ref<PermissionDescriptor[]>(freshDefaults());
-const generateAsk = ref(false);
+const generateAsk = ref(true);
 const importPerms = ref<PermissionDescriptor[]>(freshDefaults());
 const importAsk = ref(true);
 /** False when the server has no PUBLIC_BASE_URL: nothing can be sent as ASK then. */
@@ -239,7 +238,7 @@ function reset() {
   uriPreviewImage.value = '';
   creating.value = false;
   generatePerms.value = freshDefaults();
-  generateAsk.value = false;
+  generateAsk.value = true;
   importPerms.value = freshDefaults();
   importAsk.value = true;
   importFlagged.value = [];

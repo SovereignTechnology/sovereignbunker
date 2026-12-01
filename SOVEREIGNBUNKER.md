@@ -24,7 +24,8 @@ into `main` are done locally, never with GitHub's or GitLab's merge button.
   final reply under the same request id. Refusals and timeouts keep the exact text
   `Permission denied for sign_event kind:N`. This is what lets BIES log in through a remote signer. Details
   and the two settings (`PUBLIC_BASE_URL`, `ASK_APPROVAL_TTL_MS`) are in the README. The default stays
-  `DENY`, so no existing connection changes behaviour. Alongside it:
+  `DENY` in the database and the API, so no existing connection changes behaviour; both forms that make a
+  new connection in the web app start on ask. Alongside it:
   - the operator's permission choice at creation is honoured as sent (an empty choice means no
     permissions, a bad one is a 400, and the old `perms` string that was silently dropped on error is gone);
   - repeated requests no longer pile up duplicate pending rows for the same method (a migration cleans
