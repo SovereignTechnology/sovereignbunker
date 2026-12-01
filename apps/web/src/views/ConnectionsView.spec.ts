@@ -215,23 +215,36 @@ describe('ConnectionsView: generating a bunker:// URI', () => {
   }
   const generatePost = () => apiPost.mock.calls.find(([p]) => p === '/bunker/generate-bunker-uri');
 
-  it('sends the picked permissions and DENY by default: a URI can go to any client', async () => {
+  it('starts in ask mode, and sends it with the picked permissions', async () => {
     const w = await mountView();
     await openGenerate(w);
-    expect((w.get('[data-testid="ask-checkbox"]').element as HTMLInputElement).checked).toBe(false);
+    expect((w.get('[data-testid="ask-checkbox"]').element as HTMLInputElement).checked).toBe(true);
     await button(w, 'Generate URI').trigger('click');
     await flushPromises();
     const [, body] = generatePost()! as [string, Record<string, unknown>];
     expect(body['permissions']).toEqual([...DEFAULT_CONNECTION_PERMISSIONS]);
-    expect(body['approvalMode']).toBe('DENY');
+    expect(body['approvalMode']).toBe('ASK');
   });
 
-  it('sends ASK once the operator turns it on', async () => {
+  it('sends DENY once the operator turns it off', async () => {
     const w = await mountView();
     await openGenerate(w);
-    await w.get('[data-testid="ask-checkbox"]').setValue(true);
+    await w.get('[data-testid="ask-checkbox"]').setValue(false);
     await button(w, 'Generate URI').trigger('click');
     await flushPromises();
-    expect((generatePost()![1] as Record<string, unknown>)['approvalMode']).toBe('ASK');
+    expect((generatePost()![1] as Record<string, unknown>)['approvalMode']).toBe('DENY');
+  });
+
+  it('sends DENY when the server cannot ask', async () => {
+    $approvalsCanAsk.set(false);
+    try {
+      const w = await mountView();
+      await openGenerate(w);
+      await button(w, 'Generate URI').trigger('click');
+      await flushPromises();
+      expect((generatePost()![1] as Record<string, unknown>)['approvalMode']).toBe('DENY');
+    } finally {
+      $approvalsCanAsk.set(true);
+    }
   });
 });
