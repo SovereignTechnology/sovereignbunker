@@ -17,15 +17,18 @@ export type PermissionDescriptor = z.infer<typeof PermissionDescriptorSchema>;
  * Conservative default permissions seeded on a newly created connection when neither the client
  * (via the connect request) nor the operator (via the dashboard) supplies an explicit set.
  *
- * Deliberately minimal: only kind-1 notes. The previous default also granted kinds 0/3/4/7, which
- * let any freshly connected client silently rewrite the user's profile (0), overwrite their contact
- * list (3), send arbitrary "encrypted" DMs (4) and post reactions (7) — with no approval step.
- * Everything beyond kind 1 now requires the operator to grant it explicitly (dashboard or connect
- * perms) or an approved pending request. The RPC handler is default-deny, so a connection with no
- * stored permissions can perform no signing/encryption at all.
+ * Ordinary kinds only — the same set the approvals flow treats as confirmable by a single click:
+ * note (1), reposts (6, 16) and reactions/likes (7). Deliberately NOT seeded: profile (0),
+ * contact list (3), encrypted DMs (4) and everything else, which can rewrite the user's identity
+ * or graph without any further confirmation. Anything beyond these requires the operator to grant
+ * it explicitly (dashboard, connect perms, or an approval). The RPC handler is default-deny, so a
+ * connection with no stored permissions can perform no signing/encryption at all.
  */
 export const DEFAULT_CONNECTION_PERMISSIONS: readonly PermissionDescriptor[] = [
   { method: 'sign_event', kind: 1 }, // short text note
+  { method: 'sign_event', kind: 6 }, // repost
+  { method: 'sign_event', kind: 7 }, // reaction
+  { method: 'sign_event', kind: 16 }, // generic repost
 ];
 
 export function parsePermissionString(perm: string): PermissionDescriptor {

@@ -389,7 +389,7 @@ describe.skipIf(!RUN)('hold-and-ask schema (DB integration)', () => {
       const { user, nsecKey } = await seedKey();
       const conn = await service.createConnection(user.id, nsecKey.id, 'client-y', { name: 'Y' });
       const granted = await service.getPermissions(conn.id);
-      expect(granted.map((p) => p.kind).sort()).toEqual([0, 1, 3, 4, 7]);
+      expect(granted.map((p) => p.kind).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([1, 6, 7, 16]);
     });
 
     it('a seed the database cannot store leaves no connection behind (one transaction)', async () => {

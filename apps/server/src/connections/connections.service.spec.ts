@@ -123,7 +123,7 @@ describe('ConnectionsService', () => {
       expect(seedArg.data.length).toBeGreaterThan(0);
       expect(seedArg.data.every((p) => p.connectionId === 'conn-1')).toBe(true);
       expect(seedArg.data.every((p) => p.method === 'sign_event')).toBe(true);
-      expect(seedArg.data.map((p) => p.kind)).toEqual([1]);
+      expect(seedArg.data.map((p) => p.kind)).toEqual([1, 6, 7, 16]);
       expect(eventsService.publishUserActivity).toHaveBeenCalledWith('user-1');
     });
 
@@ -176,7 +176,7 @@ describe('ConnectionsService', () => {
       const seedArg = vi.mocked(prisma.connectionPermission!.createMany!).mock.calls[0]?.[0] as {
         data: Array<{ method: string; kind: number | null }>;
       };
-      expect(seedArg.data.map((p) => p.kind)).toEqual([1]);
+      expect(seedArg.data.map((p) => p.kind)).toEqual([1, 6, 7, 16]);
     });
 
     it('does not seed the same permission twice, kind-less rows included', async () => {
