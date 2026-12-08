@@ -1,21 +1,31 @@
 :8080 {
 	root * /srv
 	encode gzip zstd
+	# Security headers. CSP: the SPA is self-contained (no third-party origins, no inline
+	# scripts — Vite emits external assets only). style-src needs 'unsafe-inline' because
+	# Vue binds dynamic :style attributes. QR codes are data: URLs.
 	header {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		X-XSS-Protection "1; mode=block"
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 	}
 
 	# route keeps order: API proxy first, then SPA fallback (try_files has higher default order than reverse_proxy)
 	route {
 		reverse_proxy /api* server:3000 {
-			# Pass through proxy headers from upstream (e.g. caddy-docker-proxy) so NestJS gets real client IP for sessions/throttling
-			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
-			header_up X-Real-IP {http.request.header.X-Real-IP}
-			header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
+			# Set proxy headers from the actual peer, never from client-supplied values: the app
+			# runs with TRUST_PROXY=true and keys throttling and session IP on X-Forwarded-For, so
+			# passing the inbound header through would let any client spoof its IP at will.
+			# If Caddy itself is ever placed behind another trusted proxy/CDN, replace {remote_host}
+			# with that proxy's view of the client (e.g. the CDN's real-ip header), not the raw
+			# client header.
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {http.request.scheme}
 		}
 		try_files {path} /index.html
 		file_server

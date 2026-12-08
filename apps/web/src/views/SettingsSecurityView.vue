@@ -23,6 +23,8 @@ const totpCode = ref('');
 const totpError = ref('');
 const totpSuccess = ref('');
 const totpLoading = ref(false);
+// Current password, required by the backend for any change to the second factor.
+const totpPassword = ref('');
 
 // Passkey state
 interface Passkey {
@@ -33,6 +35,8 @@ interface Passkey {
 const passkeys = ref<Passkey[]>([]);
 const passkeyStatus = ref('');
 const passkeyLoading = ref(false);
+// Current password, required by the backend for passkey register/delete.
+const passkeyPassword = ref('');
 
 // Change password state
 const currentPassword = ref('');
@@ -93,10 +97,12 @@ async function confirmTotp() {
     }>('/auth/totp/enable', {
       secret: totpSetup.value.secret,
       code: totpCode.value,
+      password: totpPassword.value,
     });
     if (res.success) {
       totpSetup.value = null;
       totpCode.value = '';
+      totpPassword.value = '';
       if (res.requireReauth) {
         await auth.logout();
         router.push({ path: '/login', query: { totpEnabled: '1' } });
@@ -120,9 +126,10 @@ async function disableTotp() {
   totpSuccess.value = '';
   totpLoading.value = true;
   try {
-    await api.delete('/auth/totp');
+    await api.delete('/auth/totp', { password: totpPassword.value });
     totpEnabled.value = false;
     totpSuccess.value = 'Two-factor authentication has been disabled.';
+    totpPassword.value = '';
     if (auth.user) auth.setUser({ ...auth.user, totpEnabled: false });
   } catch (err) {
     totpError.value = err instanceof Error ? err.message : 'Failed to disable TOTP';
@@ -144,9 +151,13 @@ async function registerPasskey() {
   try {
     const options = await api.get<any>('/auth/passkey/register/options');
     const attResp = await startRegistration({ optionsJSON: options });
-    const result = await api.post<{ verified: boolean }>('/auth/passkey/register/verify', attResp);
+    const result = await api.post<{ verified: boolean }>('/auth/passkey/register/verify', {
+      password: passkeyPassword.value,
+      ...attResp,
+    });
     if (result.verified) {
       passkeyStatus.value = 'Passkey registered successfully!';
+      passkeyPassword.value = '';
       await loadPasskeys();
     } else {
       passkeyStatus.value = 'Verification failed';
@@ -160,7 +171,7 @@ async function registerPasskey() {
 
 async function deletePasskey(id: string) {
   try {
-    await api.delete(`/auth/passkey/${id}`);
+    await api.delete(`/auth/passkey/${id}`, { password: passkeyPassword.value });
     await loadPasskeys();
   } catch (err) {
     passkeyStatus.value = err instanceof Error ? err.message : 'Failed to delete passkey';
@@ -304,6 +315,13 @@ async function handleChangePassword() {
               />
               <Button :loading="totpLoading" @click="confirmTotp"> Verify </Button>
             </div>
+            <Input
+              v-model="totpPassword"
+              type="password"
+              placeholder="Current password"
+              autocomplete="current-password"
+              class="mb-2"
+            />
             <Button variant="ghost" size="sm" @click="cancelTotpSetup"> Cancel </Button>
             <p v-if="totpError" class="text-sm text-destructive mt-2">
               {{ totpError }}
@@ -311,7 +329,13 @@ async function handleChangePassword() {
           </div>
 
           <!-- Enabled state -->
-          <div v-else-if="totpEnabled" class="flex gap-3">
+          <div v-else-if="totpEnabled" class="space-y-2">
+            <Input
+              v-model="totpPassword"
+              type="password"
+              placeholder="Current password to disable TOTP"
+              autocomplete="current-password"
+            />
             <Button variant="destructive" :loading="totpLoading" @click="disableTotp">
               Disable TOTP
             </Button>
@@ -357,6 +381,13 @@ async function handleChangePassword() {
             </div>
           </div>
 
+          <Input
+            v-model="passkeyPassword"
+            type="password"
+            placeholder="Current password (required to add or remove passkeys)"
+            autocomplete="current-password"
+            class="mb-3"
+          />
           <Button :loading="passkeyLoading" @click="registerPasskey"> Register Passkey </Button>
           <p
             v-if="passkeyStatus"

@@ -119,7 +119,7 @@ describe('ConnectionsService', () => {
       expect(seedArg.data.length).toBeGreaterThan(0);
       expect(seedArg.data.every((p) => p.connectionId === 'conn-1')).toBe(true);
       expect(seedArg.data.every((p) => p.method === 'sign_event')).toBe(true);
-      expect(seedArg.data.map((p) => p.kind)).toEqual(expect.arrayContaining([0, 1, 3, 4, 7]));
+      expect(seedArg.data.map((p) => p.kind)).toEqual([1]);
       expect(eventsService.publishUserActivity).toHaveBeenCalledWith('user-1');
     });
 
@@ -160,7 +160,7 @@ describe('ConnectionsService', () => {
       const seedArg = vi.mocked(prisma.connectionPermission!.createMany!).mock.calls[0]?.[0] as {
         data: Array<{ method: string; kind: number | null }>;
       };
-      expect(seedArg.data.map((p) => p.kind)).toEqual(expect.arrayContaining([0, 1, 3, 4, 7]));
+      expect(seedArg.data.map((p) => p.kind)).toEqual([1]);
     });
 
     it('should throw NotFoundException when the nsec key does not belong to the user (C1)', async () => {
