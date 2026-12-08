@@ -1,0 +1,23 @@
+[Unit]
+Description=SovereignBunker (Docker Compose stack, TPM-sealed credentials)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sovereignbunker
+Environment=COMPOSE_FILE=/opt/sovereignbunker/docker-compose.yml
+# The plaintext .env never touches disk at runtime: systemd unseals
+# /etc/sovereignbunker/sovereignbunker.env.cred with the host TPM (host+tpm2)
+# into a root-only tmpfs and points the wrapper at it via $CREDENTIALS_DIRECTORY.
+LoadCredentialEncrypted=sovereignbunker.env:/etc/sovereignbunker/sovereignbunker.env.cred
+ExecStart=/opt/sovereignbunker/deploy/run-compose.sh up
+ExecStop=/opt/sovereignbunker/deploy/run-compose.sh stop
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -168,6 +168,13 @@ open http://localhost:8080
 
 > ⚠️ `ENCRYPTION_KEY` protects the stored Nostr private keys. If you lose or change it, existing
 > encrypted keys can no longer be decrypted. Back it up and rotate deliberately.
+>
+> ⚠️ **The first account to register owns the instance.** There is no bootstrap token and no setup
+> wizard: whoever completes registration first becomes the operator, and until that account exists
+> anyone who can reach the instance can claim it. Register your account **immediately after the first
+> `docker compose up`, before the port is reachable by anyone else** — and keep
+> `ALLOW_REGISTRATION=false` (the default) so no one else gets in afterwards. If the instance is
+> already exposed and unclaimed, take it offline, register, then re-expose.
 
 **Production deployment checklist:**
 
@@ -176,7 +183,9 @@ open http://localhost:8080
 - [ ] `TRUST_PROXY=true` set **only** when the app is reachable solely through that trusted proxy (it is not set by `docker-compose.yml`; without it every caller behind the proxy shares one throttle bucket)
 - [ ] `CORS_ORIGINS`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN` set to your real public origin
 - [ ] `PUBLIC_BASE_URL` set to that same public origin (https) if any connection uses ask mode (otherwise ask mode is unavailable and such requests are refused at once)
+- [ ] **First account registered before the instance is reachable by anyone else** — first registration wins ownership; there is no bootstrap token (see the warning above)
 - [ ] `ALLOW_REGISTRATION` left disabled (default) unless you intend open sign-ups; the first account can still be created on first run
+- [ ] Secrets unsealed from TPM at service start instead of a plaintext `.env` — `deploy/enroll-tpm.sh` + `docs/TPM-DEPLOY.md` (recommended for dedicated hosts)
 - [ ] Postgres/Redis not published to the host (default) — reachable only over the internal Docker network
 - [ ] Encrypted database backups via `scripts/backup-db.sh` with a restore drill done (see `docs/BACKUP.md`); key custody plan for `ENCRYPTION_KEY` noted (see `docs/KEY-MANAGEMENT.md`)
 - [ ] `POSTGRES_PASSWORD` set (required by `docker-compose.yml`; the old `bunker46`/`bunker46` default is gone — existing volumes keep working if you set it to the current password)

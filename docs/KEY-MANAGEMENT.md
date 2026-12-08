@@ -101,7 +101,8 @@ Keep `ENCRYPTION_KEY` semantics, but stop storing it plaintext:
 3. **Rotation cadence: on-demand + annual drill.** First rotation exercises the dual-key pairing-
    HMAC window end to end.
 
-Implementation is tracked in PR #14's follow-ups: `docs/deploy/` units + `crypto:rekey` command.
+Implementation: deployment tooling lives in `deploy/` (unit + enroll script) and this doc's
+companion `docs/TPM-DEPLOY.md`; `crypto:rekey` (dual-key window) is still open.
 
 ## Interim hardening (already useful before any of the above)
 
