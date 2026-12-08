@@ -23,14 +23,20 @@ export class TotpService {
     return QRCode.toDataURL(otpauthUrl);
   }
 
-  verifyToken(encryptedSecret: string, token: string): boolean {
-    const secret = this.encryption.decrypt(encryptedSecret);
+  verifyToken(encryptedSecret: string, token: string, userId?: string): boolean {
+    const secret = this.encryption.decryptFor('totp', encryptedSecret);
     const result = verifySync({ token, secret });
+    if (result.valid && userId && this.encryption.needsRewrite('totp', encryptedSecret)) {
+      // Opportunistically move pre-split ciphertext onto the TOTP key (v3).
+      this.usersService
+        .updateTotpSecret(userId, this.encryption.encryptFor('totp', secret))
+        .catch(() => undefined);
+    }
     return result.valid;
   }
 
   async enableTotp(userId: string, secret: string) {
-    const encryptedSecret = this.encryption.encrypt(secret);
+    const encryptedSecret = this.encryption.encryptFor('totp', secret);
     await this.usersService.updateTotpSecret(userId, encryptedSecret);
   }
 }

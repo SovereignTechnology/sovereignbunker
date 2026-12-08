@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ConflictException, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { ConnectionsService } from './connections.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { EncryptionService } from '../common/crypto/encryption.service.js';
@@ -46,6 +48,9 @@ describe('ConnectionsService', () => {
     encryption = {
       encrypt: vi.fn().mockReturnValue('encrypted'),
       decrypt: vi.fn().mockReturnValue('nsec-hex'),
+      encryptFor: vi.fn().mockReturnValue('encrypted'),
+      decryptFor: vi.fn().mockReturnValue('nsec-hex'),
+      hmacSecret: vi.fn((secret: string) => `hmac:${secret}`),
     };
     eventsService = { publishUserActivity: vi.fn().mockResolvedValue(undefined) };
     service = new ConnectionsService(
@@ -56,39 +61,32 @@ describe('ConnectionsService', () => {
   });
 
   describe('addNsecKey', () => {
+    const sk = generateSecretKey();
+    const nsecHex = bytesToHex(sk);
+    const pubkey = getPublicKey(sk);
+
     it('should encrypt and create nsec key', async () => {
-      const result = await service.addNsecKey('user-1', 'nsec-hex', 'pubkey', 'Label');
-      expect(encryption.encrypt).toHaveBeenCalledWith('nsec-hex');
+      const result = await service.addNsecKey('user-1', nsecHex, pubkey, 'Label');
+      expect(encryption.encryptFor).toHaveBeenCalledWith('nsec', nsecHex);
       expect(prisma.nsecKey?.create).toHaveBeenCalledWith({
-        data: { userId: 'user-1', publicKey: 'pubkey', encryptedNsec: 'encrypted', label: 'Label' },
+        data: { userId: 'user-1', publicKey: pubkey, encryptedNsec: 'encrypted', label: 'Label' },
       });
       expect(result).toMatchObject({ id: 'key-1', publicKey: 'pub' });
     });
-  });
 
-  describe('getDecryptedNsec', () => {
-    it('should throw ForbiddenException when key not found or wrong user', async () => {
-      await expect(service.getDecryptedNsec('key-1', 'user-1')).rejects.toThrow(ForbiddenException);
+    it('rejects a malformed nsec', async () => {
+      await expect(service.addNsecKey('user-1', 'nsec-hex', pubkey, 'Label')).rejects.toThrow(
+        /64 lowercase hex/,
+      );
+      expect(prisma.nsecKey?.create).not.toHaveBeenCalled();
     });
 
-    it('should return decrypted nsec when key belongs to user', async () => {
-      vi.mocked(prisma.nsecKey!.findUnique!).mockResolvedValue({
-        id: 'key-1',
-        userId: 'user-1',
-        encryptedNsec: 'enc',
-      } as never);
-      const result = await service.getDecryptedNsec('key-1', 'user-1');
-      expect(result).toBe('nsec-hex');
-      expect(encryption.decrypt).toHaveBeenCalledWith('enc');
-    });
-
-    it('should throw when key belongs to different user', async () => {
-      vi.mocked(prisma.nsecKey!.findUnique!).mockResolvedValue({
-        id: 'key-1',
-        userId: 'other-user',
-        encryptedNsec: 'enc',
-      } as never);
-      await expect(service.getDecryptedNsec('key-1', 'user-1')).rejects.toThrow(ForbiddenException);
+    it('rejects a public key that does not match the nsec', async () => {
+      const otherHex = 'aa'.repeat(32);
+      await expect(service.addNsecKey('user-1', nsecHex, otherHex, 'Label')).rejects.toThrow(
+        /does not match/,
+      );
+      expect(prisma.nsecKey?.create).not.toHaveBeenCalled();
     });
   });
 
@@ -799,5 +797,57 @@ describe('ConnectionsService', () => {
         data: { lastActivity: expect.any(Date) },
       });
     });
+  });
+});
+
+describe('Connection secret handling', () => {
+  let service: ConnectionsService;
+  let prisma: any;
+  let encryption: any;
+
+  beforeEach(() => {
+    prisma = {
+      nsecKey: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'key-1', userId: 'user-1' }),
+      },
+      bunkerConnection: {
+        create: vi.fn().mockResolvedValue({ id: 'conn-1', status: 'PENDING' }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'conn-1' }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      connectionPermission: {
+        createMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      $transaction: vi.fn(),
+    };
+    prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(prisma));
+    encryption = {
+      hmacSecret: vi.fn((secret: string) => `hmac:${secret}`),
+      encryptFor: vi.fn().mockReturnValue('encrypted'),
+    };
+    const eventsService = { publishUserActivity: vi.fn().mockResolvedValue(undefined) };
+    service = new ConnectionsService(prisma, encryption, eventsService as never);
+  });
+
+  it('stores an HMAC of the pairing secret, never the plaintext', async () => {
+    await service.createConnection('user-1', 'key-1', 'client-pub', {
+      name: 'X',
+      secret: 's3cret',
+    });
+    const createData = prisma.bunkerConnection.create.mock.calls[0][0].data;
+    expect(createData.secret).toBe('hmac:s3cret');
+  });
+
+  it('verifyConnectionSecret accepts hmac-formatted stored secrets and rejects wrong ones', () => {
+    expect(service.verifyConnectionSecret('hmac:s3cret', 's3cret')).toEqual({ matched: true });
+    expect(service.verifyConnectionSecret('hmac:s3cret', 'nope')).toEqual({ matched: false });
+  });
+
+  it('verifyConnectionSecret matches legacy plaintext and flags it for upgrade', () => {
+    expect(service.verifyConnectionSecret('s3cret', 's3cret')).toEqual({
+      matched: true,
+      upgraded: 'hmac:s3cret',
+    });
+    expect(service.verifyConnectionSecret('s3cret', 'wrong')).toEqual({ matched: false });
   });
 });

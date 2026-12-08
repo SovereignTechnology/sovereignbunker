@@ -4,7 +4,9 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: bunker46
-      POSTGRES_PASSWORD: bunker46
+      # First deploy: set POSTGRES_PASSWORD before `up`. On an existing volume the password in the
+      # database was set at first init — keep POSTGRES_PASSWORD equal to it (or ALTER USER in SQL).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}
       POSTGRES_DB: bunker46
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -39,7 +41,7 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOST: 0.0.0.0
-      DATABASE_URL: postgresql://bunker46:bunker46@db:5432/bunker46
+      DATABASE_URL: postgresql://bunker46:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}@db:5432/bunker46
       # Secrets have NO defaults on purpose: the server fails to start unless you provide strong
       # values (e.g. in a .env file next to this compose). Generate with `openssl rand -base64 48`.
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to a strong random value (openssl rand -base64 48)}

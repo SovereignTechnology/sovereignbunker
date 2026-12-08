@@ -164,7 +164,7 @@ export class BunkerRpcHandler {
       if (required) permissions.push(required);
     }
 
-    const nsecHex = this.encryption.decrypt(connection.nsecKey.encryptedNsec);
+    const nsecHex = this.encryption.decryptFor('nsec', connection.nsecKey.encryptedNsec);
 
     let result: string | undefined;
     let error: string | undefined;
@@ -210,8 +210,23 @@ export class BunkerRpcHandler {
           // without it. Clients that accept only "ack" or the secret they sent (rust-nostr
           // nostr-connect, e.g. ngit 3.x) rejected the stored secret and never sent sign_event.
           const presentedSecret = request.params[1];
-          result =
-            presentedSecret && presentedSecret === connection.secret ? presentedSecret : 'ack';
+          const secretCheck = this.connections.verifyConnectionSecret(
+            connection.secret,
+            presentedSecret,
+          );
+          if (secretCheck.matched) {
+            result = presentedSecret as string;
+            // Legacy rows stored the secret in plaintext: upgrade to the HMAC form now.
+            if (secretCheck.upgraded) {
+              this.connections
+                .upgradeConnectionSecret(connection.id, presentedSecret as string)
+                .catch((err) =>
+                  this.logger.warn(`Could not upgrade connection secret hash: ${err}`),
+                );
+            }
+          } else {
+            result = 'ack';
+          }
           break;
         }
 

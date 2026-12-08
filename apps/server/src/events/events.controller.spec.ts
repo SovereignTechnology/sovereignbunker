@@ -13,7 +13,11 @@ describe('EventsController.stream — TOTP enforcement', () => {
   };
   let jwtService: { verifyAsync: ReturnType<typeof vi.fn> };
 
-  const req = { headers: {}, raw: { on: vi.fn() } } as unknown as FastifyRequest;
+  const reqWith = (token?: string) =>
+    ({
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      raw: { on: vi.fn() },
+    }) as unknown as FastifyRequest;
   const makeReply = () =>
     ({ status: vi.fn().mockReturnThis(), send: vi.fn() }) as unknown as FastifyReply;
 
@@ -28,7 +32,7 @@ describe('EventsController.stream — TOTP enforcement', () => {
 
   it('rejects a pre-TOTP partial token', async () => {
     jwtService.verifyAsync.mockResolvedValue({ sub: 'u1', totpEnabled: true, totpVerified: false });
-    await expect(controller.stream('partial-token', req, makeReply())).rejects.toThrow(
+    await expect(controller.stream(reqWith('partial-token'), makeReply())).rejects.toThrow(
       UnauthorizedException,
     );
     expect(eventsService.isAvailable).not.toHaveBeenCalled();
@@ -37,7 +41,7 @@ describe('EventsController.stream — TOTP enforcement', () => {
   it('allows a fully verified token (proceeds past the TOTP check)', async () => {
     jwtService.verifyAsync.mockResolvedValue({ sub: 'u1', totpEnabled: true, totpVerified: true });
     const reply = makeReply();
-    await controller.stream('full-token', req, reply);
+    await controller.stream(reqWith('full-token'), reply);
     // Redis disabled in this test → it gets past the TOTP gate and returns the 503 notice.
     expect(eventsService.isAvailable).toHaveBeenCalled();
     expect(reply.status).toHaveBeenCalledWith(503);
@@ -46,7 +50,7 @@ describe('EventsController.stream — TOTP enforcement', () => {
   it('allows an account without TOTP enabled', async () => {
     jwtService.verifyAsync.mockResolvedValue({ sub: 'u1', totpEnabled: false, totpVerified: true });
     const reply = makeReply();
-    await controller.stream('full-token', req, reply);
+    await controller.stream(reqWith('full-token'), reply);
     expect(reply.status).toHaveBeenCalledWith(503);
   });
 });

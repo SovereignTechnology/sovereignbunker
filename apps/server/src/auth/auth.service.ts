@@ -105,7 +105,7 @@ export class AuthService {
       throw new ForbiddenException('TOTP not enabled');
     }
 
-    const valid = this.totpService.verifyToken(user.totpSecret, code);
+    const valid = this.totpService.verifyToken(user.totpSecret, code, user.id);
     if (!valid) throw new UnauthorizedException('Invalid TOTP code');
 
     return this.createTokens(user.id, user.username, true, sessionContext, user.role, true);
@@ -120,11 +120,50 @@ export class AuthService {
       include: { user: true },
     });
 
-    if (!session || session.expiresAt < new Date()) {
+    if (!session) {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    await this.prisma.session.delete({ where: { id: session.id } });
+    // Refresh-token reuse detection: a token whose row is already revoked was rotated away, so
+    // presenting it again means the token leaked. Burn every session of the family (the whole
+    // user), not just this one — the attacker may already hold a minted successor token.
+    if (session.revokedAt) {
+      await this.prisma.session.updateMany({
+        where: { userId: session.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      throw new UnauthorizedException('Refresh token reuse detected; all sessions revoked');
+    }
+
+    if (session.expiresAt < new Date()) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    // Rotate atomically: only the first request to present this token flips revokedAt. A
+    // concurrent/duplicated presentation sees count 0 and is treated as reuse (above).
+    const claimed = await this.prisma.session.updateMany({
+      where: { id: session.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      await this.prisma.session.updateMany({
+        where: { userId: session.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      throw new UnauthorizedException('Refresh token reuse detected; all sessions revoked');
+    }
+
+    // Opportunistic retention: drop sessions that expired over 30 days ago so the table
+    // doesn't grow without bound now that rows are kept for reuse detection.
+    await this.prisma.session.deleteMany({
+      where: {
+        OR: [
+          { expiresAt: { lt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
+          { revokedAt: { lt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+        ],
+      },
+    });
+
     return this.createTokens(
       session.user.id,
       session.user.username,
@@ -143,7 +182,7 @@ export class AuthService {
 
   async listSessions(userId: string, currentSessionId?: string) {
     const sessions = await this.prisma.session.findMany({
-      where: { userId },
+      where: { userId, revokedAt: null },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,

@@ -28,9 +28,12 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
 import { useWebSocketImplementation } from 'nostr-tools/pool';
 import { normalizeURL } from 'nostr-tools/utils';
-import WebSocket from 'ws';
+import { SafeWebSocket } from '../common/net/safe-websocket.js';
 
-useWebSocketImplementation(WebSocket);
+// Every outbound relay socket goes through SafeWebSocket, which refuses to resolve to
+// private/reserved addresses unless ALLOW_PRIVATE_RELAYS=true. This is the real SSRF boundary:
+// it covers subscribe, publish, self-ping and watchdog reconnects, including DNS rebinding.
+useWebSocketImplementation(SafeWebSocket);
 
 /** Delay before re-subscribing a relay that closed our subscription, by consecutive attempt. */
 const RESUBSCRIBE_BACKOFF_MS = [5_000, 15_000, 30_000, 60_000];
@@ -231,7 +234,20 @@ export class BunkerService implements OnModuleInit, OnModuleDestroy {
     for (const key of nsecKeys) {
       // One unreadable key must not stop the others from listening (or the watchdog from starting).
       try {
-        const nsecHex = this.encryption.decrypt(key.encryptedNsec);
+        const nsecHex = this.encryption.decryptFor('nsec', key.encryptedNsec);
+        // Upgrade pre-split ciphertext to the v3 (NSEC_ENCRYPTION_KEY) format on first sight.
+        if (this.encryption.needsRewrite('nsec', key.encryptedNsec)) {
+          try {
+            await this.prisma.nsecKey.update({
+              where: { id: key.id },
+              data: { encryptedNsec: this.encryption.encryptFor('nsec', nsecHex) },
+            });
+          } catch (rewriteErr) {
+            this.logger.warn(
+              `Could not re-encrypt nsec key ${key.publicKey.slice(0, 12)}...: ${rewriteErr}`,
+            );
+          }
+        }
         const userRelays = relaysByUser.get(key.userId);
         const baseRelays =
           userRelays && userRelays.length > 0 ? userRelays : [...this.defaultRelays];
@@ -549,7 +565,7 @@ export class BunkerService implements OnModuleInit, OnModuleDestroy {
     const key = await this.prisma.nsecKey.findFirst({ where: { id: nsecKeyId, userId } });
     if (!key) return;
 
-    const nsecHex = this.encryption.decrypt(key.encryptedNsec);
+    const nsecHex = this.encryption.decryptFor('nsec', key.encryptedNsec);
 
     const baseRelays = await this.getBaseRelayUrlsForUser(key.userId);
 
@@ -864,7 +880,7 @@ export class BunkerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const nsecHex = this.encryption.decrypt(key.encryptedNsec);
+    const nsecHex = this.encryption.decryptFor('nsec', key.encryptedNsec);
     const signerSecretKey = hexToBytes(nsecHex);
 
     const baseRelays = await this.getBaseRelayUrlsForUser(key.userId);

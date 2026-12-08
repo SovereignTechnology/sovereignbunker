@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { Controller, Get, Req, Res, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { EventsService } from './events.service.js';
@@ -12,11 +12,11 @@ export class EventsController {
 
   @Get('stream')
   async stream(
-    @Query('access_token') accessToken: string | undefined,
     @Req() req: FastifyRequest,
     @Res({ passthrough: false }) reply: FastifyReply,
   ): Promise<void> {
-    const token = accessToken ?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    // Bearer header only — never a query parameter, so the token cannot land in access logs.
+    const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
     if (!token) {
       throw new UnauthorizedException('Missing access token');
     }

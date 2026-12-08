@@ -85,10 +85,27 @@ describe('BunkerRpcHandler', () => {
       requestPermissions: vi.fn().mockResolvedValue(undefined as never),
       touchActivity: vi.fn().mockResolvedValue(undefined as never),
       createConnection: vi.fn().mockResolvedValue(undefined as never),
+      // Mirror the real implementation: plaintext (legacy) or `hmac:`-prefixed stored secrets.
+      verifyConnectionSecret: vi.fn((stored: string | null | undefined, presented?: string) => {
+        if (!stored || !presented) return { matched: false };
+        if (stored.startsWith('hmac:')) {
+          return { matched: stored === `hmac:${presented}` };
+        }
+        return stored === presented
+          ? { matched: true, upgraded: `hmac:${presented}` }
+          : { matched: false };
+      }),
+      upgradeConnectionSecret: vi.fn().mockResolvedValue(undefined as never),
     };
     loggingService = { logSigningAction: vi.fn().mockResolvedValue(undefined as never) };
     eventsService = { publishUserActivity: vi.fn().mockResolvedValue(undefined as never) };
-    encryption = { decrypt: vi.fn().mockReturnValue('nsec-hex') };
+    encryption = {
+      decrypt: vi.fn().mockReturnValue('nsec-hex'),
+      decryptFor: vi.fn().mockReturnValue('nsec-hex'),
+      encryptFor: vi.fn().mockReturnValue('encrypted'),
+      needsRewrite: vi.fn().mockReturnValue(false),
+      hmacSecret: vi.fn((v: string) => `hmac:${v}`),
+    };
     approvals = { open: vi.fn(), canAsk: true };
     handler = new BunkerRpcHandler(
       connections as ConnectionsService,
