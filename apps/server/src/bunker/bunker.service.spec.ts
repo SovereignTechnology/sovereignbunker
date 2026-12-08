@@ -41,7 +41,13 @@ describe('BunkerService', () => {
       },
       relayConfig: { findMany: vi.fn().mockResolvedValue([]) },
     };
-    encryption = { decrypt: vi.fn().mockReturnValue('decrypted-nsec-hex') };
+    encryption = {
+      decrypt: vi.fn().mockReturnValue('decrypted-nsec-hex'),
+      decryptFor: vi.fn().mockReturnValue('decrypted-nsec-hex'),
+      encryptFor: vi.fn().mockReturnValue('encrypted'),
+      needsRewrite: vi.fn().mockReturnValue(false),
+      hmacSecret: vi.fn((v: string) => `hmac:${v}`),
+    };
     rpcHandler = { setPendingSecretLookup: vi.fn(), setBaseRelayLookup: vi.fn() };
     service = new BunkerService(
       rpcHandler as BunkerRpcHandler,
@@ -119,7 +125,7 @@ describe('BunkerService', () => {
         { userId: 'u1', publicKey: 'a'.repeat(64), encryptedNsec: 'unreadable', connections: [] },
         { userId: 'u1', publicKey: 'd'.repeat(64), encryptedNsec: 'readable', connections: [] },
       ] as never);
-      vi.mocked(encryption.decrypt!).mockImplementation((value: string) => {
+      vi.mocked(encryption.decryptFor!).mockImplementation((_purpose: string, value: string) => {
         if (value === 'unreadable') throw new Error('bad ciphertext');
         return 'e'.repeat(64);
       });

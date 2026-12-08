@@ -8,6 +8,10 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { BunkerService } from '../src/bunker/bunker.service.js';
 import { BunkerRpcHandler } from '../src/bunker/bunker-rpc.handler.js';
 import { ApprovalService } from '../src/bunker/approval.service.js';
+// The in-process relay below listens on 127.0.0.1, which the SSRF guard blocks by design.
+// Opt in to private relays for this test file only.
+process.env.ALLOW_PRIVATE_RELAYS = 'true';
+
 import { ApprovalsController } from '../src/bunker/approvals.controller.js';
 import { ConnectionsController } from '../src/connections/connections.controller.js';
 import type { ConnectionsService } from '../src/connections/connections.service.js';
@@ -163,6 +167,15 @@ describe('hold and ask: a real NIP-46 client against the real signer, over a rel
           }
         },
       ),
+      // Mirror the real implementation: legacy plaintext stored secrets still match once.
+      verifyConnectionSecret: vi.fn((stored: string | null | undefined, presented?: string) => {
+        if (!stored || !presented) return { matched: false };
+        if (stored.startsWith('hmac:')) return { matched: stored === `hmac:${presented}` };
+        return stored === presented
+          ? { matched: true, upgraded: `hmac:${presented}` }
+          : { matched: false };
+      }),
+      upgradeConnectionSecret: vi.fn(async () => undefined),
     };
     const logSigningAction = vi.fn(async () => undefined);
     const approvals = new ApprovalService({ ttlMs: opts.ttlMs ?? 100_000, publicBaseUrl: BASE }, {
@@ -172,7 +185,12 @@ describe('hold and ask: a real NIP-46 client against the real signer, over a rel
       connections as unknown as ConnectionsService,
       { logSigningAction } as unknown as LoggingService,
       { publishUserActivity: vi.fn(async () => undefined) } as unknown as EventsService,
-      { decrypt: () => signerNsec } as unknown as EncryptionService,
+      {
+        decrypt: () => signerNsec,
+        decryptFor: () => signerNsec,
+        needsRewrite: () => false,
+        hmacSecret: (v: string) => `hmac:${v}`,
+      } as unknown as EncryptionService,
       approvals,
     );
     const svc = new BunkerService(
@@ -181,7 +199,7 @@ describe('hold and ask: a real NIP-46 client against the real signer, over a rel
         nsecKey: { findMany: async () => [] },
         relayConfig: { findMany: async () => [] },
       } as unknown as PrismaService,
-      {} as unknown as EncryptionService,
+      { needsRewrite: () => false } as unknown as EncryptionService,
       [],
       approvals,
     );

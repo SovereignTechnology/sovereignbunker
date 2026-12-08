@@ -105,7 +105,7 @@ export class AuthService {
       throw new ForbiddenException('TOTP not enabled');
     }
 
-    const valid = this.totpService.verifyToken(user.totpSecret, code);
+    const valid = this.totpService.verifyToken(user.totpSecret, code, user.id);
     if (!valid) throw new UnauthorizedException('Invalid TOTP code');
 
     return this.createTokens(user.id, user.username, true, sessionContext, user.role, true);

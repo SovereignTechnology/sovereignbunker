@@ -138,7 +138,27 @@ export class PasskeyService {
         where: { username },
         include: { passkeys: true },
       });
-      if (!user) throw new Error('User not found');
+      // Unknown user, or a user with no passkeys: return the same usernameless-shaped options
+      // (empty allowCredentials, challenge keyed by its own value) so the response cannot be used
+      // to enumerate accounts or passkey IDs. verifyAuthentication handles the usernameless lookup.
+      if (!user) {
+        const options = await generateAuthenticationOptions({
+          rpID: this.rpId,
+          allowCredentials: [],
+          userVerification: 'preferred',
+        });
+        this.storeChallenge(options.challenge, options.challenge);
+        return { options, userId: undefined };
+      }
+      if (user.passkeys.length === 0) {
+        const options = await generateAuthenticationOptions({
+          rpID: this.rpId,
+          allowCredentials: [],
+          userVerification: 'preferred',
+        });
+        this.storeChallenge(options.challenge, options.challenge);
+        return { options, userId: undefined };
+      }
 
       const options = await generateAuthenticationOptions({
         rpID: this.rpId,

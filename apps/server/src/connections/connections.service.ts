@@ -9,6 +9,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
 import { EventsService } from '../events/events.service.js';
 import type { ConnectionStatus as PrismaConnectionStatus } from '@/generated/prisma/client.js';
+import { BadRequestException } from '@nestjs/common';
+import { timingSafeEqual } from 'node:crypto';
+import { getPublicKey } from 'nostr-tools/pure';
+import { hexToBytes } from '@noble/hashes/utils.js';
 import {
   checkPermission,
   DEFAULT_CONNECTION_PERMISSIONS,
@@ -30,9 +34,29 @@ export class ConnectionsService {
   ) {}
 
   async addNsecKey(userId: string, nsecHex: string, publicKey: string, label: string) {
-    const encryptedNsec = this.encryption.encrypt(nsecHex);
+    // Never trust the client's key material: the nsec must be valid secp256k1 hex and must
+    // derive the claimed public key, or the listener would subscribe for a pubkey this nsec
+    // cannot sign for, and the connection would be silently dead.
+    const normalizedNsec = nsecHex.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normalizedNsec)) {
+      throw new BadRequestException('nsecHex must be 64 lowercase hex characters');
+    }
+    let derivedPubkey: string;
+    try {
+      derivedPubkey = getPublicKey(hexToBytes(normalizedNsec));
+    } catch {
+      throw new BadRequestException('nsecHex is not a valid secp256k1 private key');
+    }
+    const normalizedPubkey = publicKey.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normalizedPubkey)) {
+      throw new BadRequestException('publicKey must be 64 lowercase hex characters');
+    }
+    if (derivedPubkey !== normalizedPubkey) {
+      throw new BadRequestException('publicKey does not match nsecHex');
+    }
+    const encryptedNsec = this.encryption.encryptFor('nsec', normalizedNsec);
     return this.prisma.nsecKey.create({
-      data: { userId, publicKey, encryptedNsec, label },
+      data: { userId, publicKey: normalizedPubkey, encryptedNsec, label },
     });
   }
 
@@ -41,12 +65,6 @@ export class ConnectionsService {
       where: { userId },
       select: { id: true, publicKey: true, label: true, createdAt: true },
     });
-  }
-
-  async getDecryptedNsec(nsecKeyId: string, userId: string): Promise<string> {
-    const key = await this.prisma.nsecKey.findUnique({ where: { id: nsecKeyId } });
-    if (!key || key.userId !== userId) throw new ForbiddenException('Not your key');
-    return this.encryption.decrypt(key.encryptedNsec);
   }
 
   async createConnection(
@@ -96,7 +114,8 @@ export class ConnectionsService {
           name: data.name ?? 'Unnamed Connection',
           logoUrl: data.logoUrl,
           relays: data.relays ?? [],
-          secret: data.secret,
+          // Store only an HMAC of the pairing secret; the cleartext never touches the database.
+          secret: data.secret ? this.encryption.hmacSecret(data.secret) : data.secret,
           remotePubkey: data.remotePubkey,
           approvalMode: data.approvalMode ?? 'DENY',
           status: 'PENDING',
@@ -439,6 +458,36 @@ export class ConnectionsService {
    * cannot have a request addressed to key A served by a connection bound to key B — which could
    * sign/decrypt with the wrong key under a different, possibly broader permission set.
    */
+  /**
+   * Verify a presented bunker:// pairing secret against the stored value. New rows store
+   * `hmac:<hex>`; legacy rows hold the plaintext secret. Returns whether it matches, and if the
+   * row was a legacy plaintext match, the upgraded stored value for a transparent rewrite.
+   */
+  verifyConnectionSecret(
+    stored: string | null | undefined,
+    presented: string | undefined,
+  ): { matched: boolean; upgraded?: string } {
+    if (!stored || !presented) return { matched: false };
+    if (stored.startsWith('hmac:')) {
+      const expected = this.encryption.hmacSecret(presented);
+      const a = Buffer.from(stored.slice('hmac:'.length), 'utf8');
+      const b = Buffer.from(expected.slice('hmac:'.length), 'utf8');
+      return { matched: a.length === b.length && timingSafeEqual(a, b) };
+    }
+    const equal = stored === presented;
+    return equal
+      ? { matched: true, upgraded: this.encryption.hmacSecret(presented) }
+      : { matched: false };
+  }
+
+  /** Rewrite a legacy plaintext connection secret as its HMAC (called after a successful match). */
+  async upgradeConnectionSecret(connectionId: string, presented: string): Promise<void> {
+    await this.prisma.bunkerConnection.update({
+      where: { id: connectionId },
+      data: { secret: this.encryption.hmacSecret(presented) },
+    });
+  }
+
   async findByClientAndSigner(clientPubkey: string, signerPubkey: string) {
     return this.prisma.bunkerConnection.findFirst({
       where: {

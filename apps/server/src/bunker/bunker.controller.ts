@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  NotFoundException,
   Controller,
   Post,
   Get,
@@ -61,7 +62,7 @@ export class BunkerController {
   ) {
     const key = await this.prisma.nsecKey.findUnique({ where: { id: body.nsecKeyId } });
     if (!key || key.userId !== req.user.sub) {
-      throw new Error('Key not found');
+      throw new NotFoundException('Key not found');
     }
 
     // Operator-chosen permission seed (default-deny, operator-authoritative). Absent: the

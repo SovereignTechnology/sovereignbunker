@@ -32,6 +32,16 @@ export const serverEnvSchema = z
     JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
 
     ENCRYPTION_KEY: z.string().min(32),
+    /**
+     * Optional purpose-specific keys. When set, new nsec / TOTP-secret ciphertexts are written
+     * with them (v3 format) instead of the global ENCRYPTION_KEY, so e.g. a leaked TOTP key does
+     * not expose signing keys, and vice versa. Existing rows keep decrypting via ENCRYPTION_KEY and
+     * are re-encrypted to v3 opportunistically (on next verify/startup). Never unset once set:
+     * v3 rows are unreadable without the same value. Keeping the split in a separate env var also
+     * allows sourcing each from a different secret store.
+     */
+    NSEC_ENCRYPTION_KEY: z.string().min(32).optional(),
+    TOTP_ENCRYPTION_KEY: z.string().min(32).optional(),
 
     PORT: z.coerce.number().int().positive().default(3000),
     HOST: z.string().default('0.0.0.0'),
@@ -158,6 +168,8 @@ export const serverEnvSchema = z
       ['JWT_SECRET', env.JWT_SECRET],
       ['JWT_REFRESH_SECRET', env.JWT_REFRESH_SECRET],
       ['ENCRYPTION_KEY', env.ENCRYPTION_KEY],
+      ['NSEC_ENCRYPTION_KEY', env.NSEC_ENCRYPTION_KEY],
+      ['TOTP_ENCRYPTION_KEY', env.TOTP_ENCRYPTION_KEY],
     ];
     for (const [name, value] of secrets) {
       if (value && isInsecureProductionSecret(value)) {

@@ -100,3 +100,88 @@ describe('EncryptionService', () => {
     });
   });
 });
+
+describe('purpose keys (v3)', () => {
+  const NSEC_KEY = '1'.repeat(64);
+  const TOTP_KEY = '2'.repeat(64);
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('without purpose keys, encrypt/decrypt stay in the v2 format', () => {
+    vi.stubEnv('ENCRYPTION_KEY', PASSPHRASE_KEY);
+    vi.stubEnv('NSEC_ENCRYPTION_KEY', '');
+    vi.stubEnv('TOTP_ENCRYPTION_KEY', '');
+    const s = new EncryptionService();
+    expect(s.encryptFor('nsec', 'secret').startsWith('v2:')).toBe(true);
+    expect(s.encryptFor('totp', 'secret').startsWith('v2:')).toBe(true);
+    expect(s.needsRewrite('nsec', 'v2:whatever')).toBe(false);
+    expect(s.needsRewrite('totp', 'v2:whatever')).toBe(false);
+  });
+
+  it('with a purpose key, writes v3 and round-trips; the main key alone cannot read it', () => {
+    vi.stubEnv('ENCRYPTION_KEY', PASSPHRASE_KEY);
+    vi.stubEnv('TOTP_ENCRYPTION_KEY', TOTP_KEY);
+    const s = new EncryptionService();
+    const ct = s.encryptFor('totp', 'totp-secret');
+    expect(ct.startsWith('v3:')).toBe(true);
+    expect(s.decryptFor('totp', ct)).toBe('totp-secret');
+    // The same service cannot read a v3 payload under the wrong purpose...
+    expect(() => s.decryptFor('nsec', ct)).toThrow();
+  });
+
+  it('v3 nsec payloads survive a main-key rotation only when the purpose key is stable', () => {
+    vi.stubEnv('ENCRYPTION_KEY', PASSPHRASE_KEY);
+    vi.stubEnv('NSEC_ENCRYPTION_KEY', NSEC_KEY);
+    const first = new EncryptionService();
+    const ct = first.encryptFor('nsec', 'nsec1xyz');
+    // Attacker who gets ENCRYPTION_KEY alone cannot open the v3 payload:
+    vi.stubEnv('NSEC_ENCRYPTION_KEY', '');
+    const attackerView = new EncryptionService();
+    expect(() => attackerView.decryptFor('nsec', ct)).toThrow(/NSEC_ENCRYPTION_KEY is not set/);
+    // ...and the legitimate operator with the purpose key can:
+    vi.stubEnv('NSEC_ENCRYPTION_KEY', NSEC_KEY);
+    const rotated = new EncryptionService();
+    vi.stubEnv('ENCRYPTION_KEY', 'a-completely-different-main-key-32chars!');
+    const afterRotation = new EncryptionService();
+    expect(afterRotation.decryptFor('nsec', ct)).toBe('nsec1xyz');
+    expect(rotated.decryptFor('nsec', ct)).toBe('nsec1xyz');
+  });
+
+  it('legacy v2/unprefixed ciphertext still decrypts through decryptFor', () => {
+    vi.stubEnv('ENCRYPTION_KEY', PASSPHRASE_KEY);
+    vi.stubEnv('TOTP_ENCRYPTION_KEY', TOTP_KEY);
+    const s = new EncryptionService();
+    const v2 = s.encrypt('legacy-secret'); // encrypt() == nsec path without a purpose key set... nsec has none here
+    expect(s.decryptFor('totp', v2)).toBe('legacy-secret');
+    const legacy = (() => {
+      const key = createHash('sha256').update(PASSPHRASE_KEY).digest();
+      const iv = randomBytes(12);
+      const c = createCipheriv('aes-256-gcm', key, iv);
+      const enc = Buffer.concat([c.update('pre-v2-secret', 'utf8'), c.final()]);
+      return Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64');
+    })();
+    expect(s.decryptFor('nsec', legacy)).toBe('pre-v2-secret');
+  });
+
+  it('needsRewrite flips once a purpose key exists for a v2 payload', () => {
+    vi.stubEnv('ENCRYPTION_KEY', PASSPHRASE_KEY);
+    const before = new EncryptionService();
+    expect(before.needsRewrite('nsec', 'v2:abc')).toBe(false);
+    vi.stubEnv('NSEC_ENCRYPTION_KEY', NSEC_KEY);
+    const after = new EncryptionService();
+    expect(after.needsRewrite('nsec', 'v2:abc')).toBe(true);
+    expect(after.needsRewrite('nsec', 'v3:abc')).toBe(false);
+  });
+
+  it('hmacSecret is stable, domain-separated and prefixed', () => {
+    vi.stubEnv('ENCRYPTION_KEY', PASSPHRASE_KEY);
+    const s = new EncryptionService();
+    const a = s.hmacSecret('pairing-secret');
+    expect(a).toBe(s.hmacSecret('pairing-secret'));
+    expect(a).not.toBe(s.hmacSecret('other'));
+    expect(a.startsWith('hmac:')).toBe(true);
+    expect(a.slice('hmac:'.length)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});

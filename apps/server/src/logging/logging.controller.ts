@@ -25,12 +25,12 @@ export class LoggingController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.loggingService.getLogsForConnection(
-      id,
-      req.user.sub,
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
-    );
+    const parsedPage = Number.parseInt(page ?? '', 10);
+    const parsedLimit = Number.parseInt(limit ?? '', 10);
+    const safePage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 20;
+    return this.loggingService.getLogsForConnection(id, req.user.sub, safePage, safeLimit);
   }
 
   @Get('dashboard/stats')
@@ -51,10 +51,15 @@ export class LoggingController {
     @Query('connection') connection?: string,
     @Query('method') method?: string,
   ) {
+    const parsedPage = Number.parseInt(page ?? '', 10);
+    const parsedLimit = Number.parseInt(limit ?? '', 10);
+    const safePage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+    const safeLimit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 15;
     return this.loggingService.getDashboardActivity(
       req.user.sub,
-      page ? parseInt(page, 10) : 1,
-      limit ? Math.min(parseInt(limit, 10) || 15, 100) : 15,
+      safePage,
+      safeLimit,
       connection || undefined,
       method || undefined,
     );
