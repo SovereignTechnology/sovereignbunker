@@ -20,9 +20,10 @@
 #   BACKUP_KEEP                number of newest backups to keep (default: 14, 0 = keep all)
 #   DATABASE_URL               if set, dump via pg_dump from this URL instead of docker compose
 #   COMPOSE_FILE               compose file to use for `docker compose exec` (default: docker-compose.yml)
-#   COMPOSE_PROJECT_NAME       Compose project of the running stack (default: this checkout's directory
-#                              name, as plain Compose and the TPM unit derive it). Set it to the value
-#                              of COMPOSE_PROJECT_NAME in the unit's env if that sets one.
+#   COMPOSE_PROJECT_NAME       Compose project of the running stack. Unset: Compose picks it as usual
+#                              (a COMPOSE_PROJECT_NAME in .env, else the compose file's directory
+#                              name, which is also the TPM unit's default). Set it to the unit env's
+#                              COMPOSE_PROJECT_NAME if that sets one; it is normalised as the unit does.
 #   DB_CONTAINER               name of a running postgres container to exec into (no local pg_dump needed)
 #   DB_SERVICE                 compose service name holding postgres (default: db)
 #   DB_USER / DB_NAME          credentials/db for the compose path (default: bunker46 / bunker46)
@@ -34,10 +35,15 @@ BACKUP_DIR="${BACKUP_DIR:-backups}"
 KEEP="${BACKUP_KEEP:-14}"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 DB_SERVICE="${DB_SERVICE:-db}"
-# Same project as deploy/run-compose.sh (sb_project_name): lowercase, [a-z0-9_-], no leading -/_.
-PROJECT="${COMPOSE_PROJECT_NAME:-$(basename -- "$PWD")}"
-PROJECT="$(printf '%s' "$PROJECT" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
-while [[ "$PROJECT" == [-_]* ]]; do PROJECT="${PROJECT:1}"; done
+# -p only for a project named by the caller, normalised as deploy/run-compose.sh does
+# (sb_project_name: lowercase, [a-z0-9_-], no leading -/_); otherwise Compose resolves it itself.
+PROJECT_ARGS=()
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+  PROJECT="$(printf '%s' "$COMPOSE_PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  while [[ "$PROJECT" == [-_]* ]]; do PROJECT="${PROJECT:1}"; done
+  [ -n "$PROJECT" ] || { echo "error: COMPOSE_PROJECT_NAME has no valid characters" >&2; exit 2; }
+  PROJECT_ARGS=(-p "$PROJECT")
+fi
 DB_USER="${DB_USER:-bunker46}"
 DB_NAME="${DB_NAME:-bunker46}"
 
@@ -89,8 +95,7 @@ elif [ -n "${DB_CONTAINER:-}" ]; then
   fi
   DUMP_CMD=("$RUNTIME" exec "$DB_CONTAINER" pg_dump -U "$DB_USER" --no-owner --no-privileges --format=plain "$DB_NAME")
 elif command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  [ -n "$PROJECT" ] || { echo "error: could not derive a Compose project name; set COMPOSE_PROJECT_NAME" >&2; exit 2; }
-  DUMP_CMD=(docker compose -p "$PROJECT" -f "$COMPOSE_FILE" exec -T "$DB_SERVICE" pg_dump -U "$DB_USER" --no-owner --no-privileges --format=plain "$DB_NAME")
+  DUMP_CMD=(docker compose ${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"} -f "$COMPOSE_FILE" exec -T "$DB_SERVICE" pg_dump -U "$DB_USER" --no-owner --no-privileges --format=plain "$DB_NAME")
 else
   echo "error: no way to reach Postgres — set DATABASE_URL (host has pg_dump), DB_CONTAINER (container name), or run via docker compose" >&2
   exit 2

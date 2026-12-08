@@ -20,12 +20,14 @@
 #   --with-purpose-keys   also generate NSEC_ENCRYPTION_KEY and TOTP_ENCRYPTION_KEY (purpose-split
 #                         AES keys). Without it their files are created EMPTY (= unset). Once set,
 #                         never unset them: see .env.example and docs/KEY-MANAGEMENT.md.
-#   --keep-purpose-keys   with --from-env: copy NSEC_/TOTP_ENCRYPTION_KEY too. The old
-#                         docker-compose.yml never passed them to the server, so in a Compose
-#                         deployment they were NOT in effect; copying them turns them on, and the
-#                         server then re-encrypts every nsec under them (a backup holding only
-#                         ENCRYPTION_KEY can no longer recover those). Default: their files are
-#                         written empty and a warning names them.
+#   --keep-purpose-keys   with --from-env: copy NSEC_/TOTP_ENCRYPTION_KEY too. REQUIRED for an env
+#                         that comes from the TPM unit (which passes every key, so they are in
+#                         effect: dropping them makes rows encrypted under them unreadable). The
+#                         old env-var docker-compose.yml never passed them, so for its .env they
+#                         were NOT in effect; copying them turns them on, and the server then
+#                         re-encrypts every nsec under them (a backup holding only ENCRYPTION_KEY
+#                         can no longer recover those). Default: their files are written empty and
+#                         a warning names them.
 #
 # Files (mode 0400): db_password (owner root: the postgres entrypoint reads it as root),
 # database_url, jwt_secret, jwt_refresh_secret, encryption_key, nsec_encryption_key,
@@ -54,7 +56,7 @@ while [ $# -gt 0 ]; do
     --to-env) TO_ENV="${2:?--to-env needs a path}"; shift 2 ;;
     --with-purpose-keys) PURPOSE=1; shift ;;
     --keep-purpose-keys) KEEP_PURPOSE=1; shift ;;
-    -h | --help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,36p' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -75,8 +77,9 @@ write_env() {
   local out="$1" header="$2" tmp k
   { [ -e "$out" ] || [ -L "$out" ]; } && die "$out exists; refusing to overwrite it"
   tmp="$(umask 077 && mktemp "$(dirname -- "$out")/.sb-env.XXXXXX")"
-  # shellcheck disable=SC2064  # expand $tmp now
-  trap "rm -f '$tmp'" EXIT
+  # The trap reads the path from a variable: a path is never re-parsed as shell code.
+  SB_WRITE_ENV_TMP="$tmp"
+  trap 'rm -f -- "${SB_WRITE_ENV_TMP-}"' EXIT
   {
     echo "# SovereignBunker secrets, $header $(date -u +%Y-%m-%dT%H:%M:%SZ) by deploy/make-secrets.sh."
     echo "# Add your non-secret settings (CORS_ORIGINS, WEBAUTHN_*, PUBLIC_BASE_URL, ...) below."
@@ -118,9 +121,9 @@ if [ -n "$FROM_ENV" ]; then
   for k in NSEC_ENCRYPTION_KEY TOTP_ENCRYPTION_KEY; do
     [ -n "${SB_ENV[$k]-}" ] || continue
     if [ "$KEEP_PURPOSE" -eq 1 ]; then
-      echo "warning: copying $k. The old docker-compose.yml never passed it to the server, so it was not in effect; from the next start the server encrypts new rows and re-encrypts every nsec under it. Back it up with ENCRYPTION_KEY before you start." >&2
+      echo "warning: copying $k. From the next start the server uses it: right for an env that came from the TPM unit (which passes every key), but the old env-var docker-compose.yml never passed it, so in that case it turns it on and the server re-encrypts every nsec under it. Back it up with ENCRYPTION_KEY before you start." >&2
     else
-      echo "warning: NOT copying $k from $FROM_ENV: the old docker-compose.yml never passed it to the server, so it was not in effect. Its file is written empty (unset). Pass --keep-purpose-keys to turn it on deliberately." >&2
+      echo "warning: NOT copying $k from $FROM_ENV: the old env-var docker-compose.yml never passed it to the server, so it was not in effect there. Its file is written empty (unset). If this env comes from the TPM unit, it WAS in effect: re-run with --keep-purpose-keys, or rows encrypted under it become unreadable." >&2
       unset 'SB_ENV[$k]'
     fi
   done

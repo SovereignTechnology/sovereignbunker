@@ -118,8 +118,9 @@ because the stack looks healthy; shred them after the enroll script has compared
 else the checkout's directory name) and refuses to start when that project's `<project>_pgdata`
 volume does not exist: a moved or renamed checkout would otherwise start on a new, empty database
 with first-account registration open. Only on a first install (no volume when you enroll) does the
-script leave a one-time marker, `/etc/sovereignbunker/allow-new-database`, naming the project it
-may create the volume for; the marker is removed as soon as that volume exists. The script decides
+script leave a first-install marker, `/etc/sovereignbunker/allow-new-database`, naming the project
+it may create the volume for; the marker is removed as soon as that volume exists (so a failed
+first start can be retried). The script decides
 this only when Docker answers (`docker info`), and it refuses to leave the marker while any other
 database volume exists (label `com.docker.compose.volume=pgdata`): it lists those volumes with the
 `COMPOSE_PROJECT_NAME` that selects each. Set that name in the env and re-enroll; pass
@@ -150,8 +151,9 @@ curl -fsS http://127.0.0.1:8080/ >/dev/null && echo WEB-UP      # the web UI lis
 # Log in and check that your keys are listed and can sign (health alone proves nothing about the
 # key, see above). Then remove the plaintext, and the secret files of a plain-Compose setup ONLY if
 # the enroll script printed "checked: the env holds the same keys as .../secrets":
-shred -u /opt/sovereignbunker/.env          # or --shred on the enroll invocation
-ls /opt/sovereignbunker/secrets 2>/dev/null && shred -u /opt/sovereignbunker/secrets/*
+# Both as root, the glob expanded by root's shell (./secrets is root-only, 0700):
+sudo shred -u /opt/sovereignbunker/.env     # or --shred on the enroll invocation
+sudo sh -c 'd=/opt/sovereignbunker/secrets; [ ! -d "$d" ] || { shred -u "$d"/* && rmdir "$d"; }'
 ```
 
 The unit runs Compose in the foreground; on stop it also removes the stopped containers
@@ -320,10 +322,10 @@ scenario the whole design exists to make impossible — hence the mandatory offl
 
 ## Backups under the unit
 
-`scripts/backup-db.sh` runs `docker compose -p <project> exec -T db pg_dump ...` and needs no
-secret in its environment (the dump runs over the container's local socket). The project is the
-checkout's directory name; if the unit's env sets `COMPOSE_PROJECT_NAME`, set the same in the
-backup job's environment. Schedule it as in `docs/BACKUP.md`.
+`scripts/backup-db.sh` runs `docker compose exec -T db pg_dump ...` and needs no secret in its
+environment (the dump runs over the container's local socket). Without `COMPOSE_PROJECT_NAME` in
+its environment it uses the checkout's directory name, the unit's default; if the unit's env sets
+`COMPOSE_PROJECT_NAME`, set the same in the backup job's environment. Schedule it as in `docs/BACKUP.md`.
 
 ## Rotating the credential
 
@@ -339,7 +341,23 @@ backup job's environment. Schedule it as in `docs/BACKUP.md`.
 
 ## Removing the mechanism
 
-`sudo systemctl disable --now sovereignbunker.service && sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && systemctl daemon-reload`,
-then go back to a plain Compose deploy (`sudo deploy/make-secrets.sh --from-env <your offline .env>`
-writes `./secrets`). (Deleting the `.cred` is permanent for the sealed copy — make sure the offline
-`.env` exists first.)
+Convert the credential itself, which holds exactly the keys in effect, **with
+`--keep-purpose-keys`**: the unit passes every key in the env to the server, so a
+`NSEC_`/`TOTP_ENCRYPTION_KEY` there is in use, and dropping it (the default of `--from-env`, meant
+for the old env-var Compose `.env`) makes every row encrypted under it unreadable.
+
+```sh
+cd /opt/sovereignbunker
+sudo systemctl disable --now sovereignbunker.service
+sudo install -d -m 0700 /run/sb-recover                     # tmpfs: the plaintext never hits the disk
+sudo systemd-creds decrypt --name=sovereignbunker.env \
+  /etc/sovereignbunker/sovereignbunker.env.cred /run/sb-recover/sovereignbunker.env
+sudo deploy/make-secrets.sh --from-env /run/sb-recover/sovereignbunker.env --keep-purpose-keys   # -> ./secrets
+sudo shred -u /run/sb-recover/sovereignbunker.env
+```
+
+Put the non-secret settings into `.env` (plain Compose reads them from there), including
+`COMPOSE_PROJECT_NAME` if the env set one, then `sudo docker compose up --build -d`, log in and check
+that your keys are listed. Only then remove the unit and the credential (permanent for the sealed
+copy; keep your offline `.env`):
+`sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && sudo systemctl daemon-reload`.

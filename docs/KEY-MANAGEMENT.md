@@ -107,9 +107,12 @@ companion `docs/TPM-DEPLOY.md`; `crypto:rekey` (dual-key window) is still open.
 
 ## Interim hardening (already useful before any of the above)
 
-- Done: `ENCRYPTION_KEY` and the other secrets are no longer in `docker-compose.yml` or the
-  container environment: they are files (`deploy/make-secrets.sh`, mounted as Compose secrets,
-  read by the entrypoint), never in the repo or image.
+- Done: `ENCRYPTION_KEY` and the other secrets are no longer in `docker-compose.yml`, in Docker's
+  container configuration (`Config.Env`) or in the container config Docker stores on disk: they
+  are files (`deploy/make-secrets.sh`, mounted as Compose secrets), never in the repo or image.
+  They do still reach the live process environment: the entrypoint reads the files and exports the
+  values, which migrations and the server inherit, so a root user on the running host can read them
+  from `/proc/<pid>/environ` (see the residual risks in `docs/TPM-DEPLOY.md`).
 - Secret scanning: gitleaks (or equivalent) in CI is **not yet wired** — proposed hardening, not
   an existing control. Add `gitleaks detect` over the repo and the built image before claiming this.
 - Host: `NoNewPrivileges`, `PrivateTmp`, read-only rootfs for the app container, seccomp default,

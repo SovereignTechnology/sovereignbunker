@@ -110,7 +110,9 @@ if [ "${SB_ENROLL_TEST_NO_TPM:-0}" != 1 ] && [ ! -e /dev/tpmrm0 ] && [ ! -e /dev
 fi
 
 # 1. The unit runs this tree as root (scripts, compose files, image builds): nobody but root may
-#    be able to change any of it.
+#    be able to change any of it, nor any directory above it (sb_path_safe). Skipped: what never
+#    reaches a build or the unit (.dockerignore excludes secrets, backups and every node_modules;
+#    the images install their own dependencies) and .git.
 tree_ok=1
 for p in "$SB_ROOT" "$SB_ROOT/deploy" "$SB_ROOT"/deploy/*.sh "$SB_ROOT/deploy/compose.systemd.yml" \
   "$SB_ROOT/docker-compose.yml" "$SB_ROOT/apps/server/Dockerfile" "$SB_ROOT/apps/web/Dockerfile"; do
@@ -206,6 +208,7 @@ prepare_dir() {
     [ -d "$1" ] || die "$1 is not a directory"
   else
     [ -d "$(dirname -- "$1")" ] || die "parent of $1 does not exist"
+    sb_ancestors_safe "$1" || die "refusing to create $1"
     mkdir -m 0700 -- "$1"
   fi
 }

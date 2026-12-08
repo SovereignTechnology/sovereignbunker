@@ -207,8 +207,21 @@ mkdir -m 0700 "$T/realdir"
 ln -s "$T/realdir" "$T/linkdir"
 check "make-secrets: symlinked dir refused" bash -c "! bash '$MS' --dir '$T/linkdir' >/dev/null 2>&1 && test -z \"\$(ls -A '$T/realdir')\""
 mkdir -m 0700 "$T/privdir"
-check "make-secrets: existing private dir accepted" bash "$MS" --dir "$T/privdir" >/dev/null 2>&1
+check "make-secrets: existing private dir accepted" bash -c "bash '$MS' --dir '$T/privdir' >/dev/null 2>&1"
 check "make-secrets: missing parent refused" bash -c "! bash '$MS' --dir '$T/no/such/dir' >/dev/null 2>&1"
+mkdir -m 0777 "$T/ww"
+chmod 0777 "$T/ww"
+check "make-secrets: new dir under a world-writable ancestor refused, nothing created" \
+  bash -c "! bash '$MS' --dir '$T/ww/s' >/dev/null 2>&1 && test ! -e '$T/ww/s'"
+mkdir -m 0700 "$T/ww/priv"
+check "make-secrets: existing private dir under a world-writable ancestor refused" \
+  bash -c "! bash '$MS' --dir '$T/ww/priv' >/dev/null 2>&1 && test -z \"\$(ls -A '$T/ww/priv')\""
+mkdir "$T/sticky"
+chmod 1777 "$T/sticky"
+check "make-secrets: sticky world-writable ancestor (like /tmp) accepted" bash -c "bash '$MS' --dir '$T/sticky/s' >/dev/null 2>&1"
+ln -s "$T/ww" "$T/wwlink"
+check "make-secrets: world-writable ancestor behind a symlink refused" \
+  bash -c "! bash '$MS' --dir '$T/wwlink/s2' >/dev/null 2>&1 && test ! -e '$T/ww/s2'"
 
 # ---- make-secrets: --write-env, --from-env, --to-env
 bash "$MS" --write-env "$T/gen.env" >/dev/null 2>&1
@@ -243,6 +256,14 @@ for pair in db_password:POSTGRES_PASSWORD jwt_secret:JWT_SECRET jwt_refresh_secr
 done
 check "make-secrets --to-env: output holds no value" bash -c "! grep -qF -f '$T/s2/encryption_key' '$T/to.out'"
 check "make-secrets --to-env: refuses to overwrite" bash -c "! bash '$MS' --dir '$T/s2' --to-env '$T/to.env' >/dev/null 2>&1"
+# a refused value after the temp file exists, in a directory whose name holds an apostrophe: the
+# EXIT trap must still remove the temp file (it held secrets)
+bash "$MS" --dir "$T/qsrc" >/dev/null 2>&1
+chmod u+w "$T/qsrc/encryption_key"
+printf '%s' "both'quote\"kinds-0123456789abcdef0123456789abcdef" >"$T/qsrc/encryption_key"
+mkdir -m 0700 "$T/q'dir"
+check "make-secrets --to-env: value with both quote kinds refused" bash -c "! bash \"\$1\" --dir \"\$2\" --to-env \"\$3\" >/dev/null 2>&1" _ "$MS" "$T/qsrc" "$T/q'dir/out.env"
+check "make-secrets --to-env: ... temp file removed although the path holds an apostrophe" test -z "$(ls -A "$T/q'dir")"
 check "make-secrets --to-env: refuses an unsafe dir" bash -c "! bash '$MS' --dir '$T/linkdir' --to-env '$T/to2.env' >/dev/null 2>&1 && test ! -e '$T/to2.env'"
 
 # ---- run-compose with a stub docker: records compose args and the NAMES in its environment;
@@ -292,7 +313,9 @@ echo smoke_proj >"$T/rstate/allow-new-database"
 check "run-compose: docker unreachable: refused, marker kept" \
   bash -c "! STUB_INFO_RC=1 STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test ! -e '$T/stub.args' && test -e '$T/rstate/allow-new-database'"
 check "run-compose: missing volume with this project's marker: proceeds" bash -c "STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test -e '$T/stub.args'"
-check "run-compose: ... and the marker is used up" test ! -e "$T/rstate/allow-new-database"
+check "run-compose: ... marker kept until the volume exists (a failed first up can retry)" \
+  test "$(cat "$T/rstate/allow-new-database" 2>/dev/null)" = smoke_proj
+check "run-compose: ... volume now there: marker dropped" bash -c "rc up -d >/dev/null 2>&1 && test ! -e '$T/rstate/allow-new-database'"
 echo smoke_proj >"$T/rstate/allow-new-database"
 check "run-compose: volume exists (made by someone else): stale marker removed, on any command" \
   bash -c "rc ps >/dev/null 2>&1 && test ! -e '$T/rstate/allow-new-database'"
@@ -428,13 +451,31 @@ mkdir -m 0775 "$T/gw"
 check "enroll: --cred in a group-writable dir refused" bash -c "! en --cred '$T/gw/sb.cred' >/dev/null 2>&1"
 check "enroll: ... and that dir's mode left alone" test "$(stat -c %a "$T/gw")" = 775
 mkdir -m 0755 "$T/okdir"
+check "enroll: --cred in a new dir under a world-writable ancestor refused" \
+  bash -c "! en --cred '$T/ww/newdir/sb.cred' >/dev/null 2>&1 && test ! -e '$T/ww/newdir'"
+tmode="$(stat -c %a "$T")"
+chmod 0777 "$T"
+check "enroll: checkout under a world-writable directory refused" bash -c "! en >/dev/null 2>&1"
+chmod "$tmode" "$T"
 check "enroll: --cred in an existing root-owned 0755 dir accepted" bash -c "en --cred '$T/okdir/sb.cred' >/dev/null 2>&1"
 check "enroll: ... and that dir's mode left alone (no chmod 0700)" test "$(stat -c %a "$T/okdir")" = 755
 
-# ---------------------------------------------------------------- export-recovery-kit.sh
+# ---------------------------------------------------------------- export-recovery-kit.sh, backup-db.sh
 if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
   skip "export-recovery-kit (age not installed)"
+  skip "backup-db (age not installed)"
 else
+  age-keygen -o "$T/bk.key" 2>/dev/null
+  BR="$(age-keygen -y "$T/bk.key")"
+  bk() { env PATH="$T/bin:$PATH" STUB_LOG="$T/bk" BACKUP_AGE_RECIPIENT="$BR" BACKUP_DIR="$T/bk-out" "$@" bash "$ROOT/scripts/backup-db.sh" >/dev/null 2>&1; }
+  rm -f "$T/bk.args"
+  bk
+  check "backup-db: no COMPOSE_PROJECT_NAME -> no -p (Compose picks the project, .env included)" \
+    bash -c "grep -qx exec '$T/bk.args' && ! grep -qx -- -p '$T/bk.args'"
+  rm -f "$T/bk.args"
+  bk COMPOSE_PROJECT_NAME=-My.Proj
+  check "backup-db: COMPOSE_PROJECT_NAME -> -p, normalised like the unit" \
+    test "$(head -n 3 "$T/bk.args" 2>/dev/null | tr '\n' ' ')" = "compose -p myproj "
   age-keygen -o "$T/kit.key" 2>/dev/null
   R="$(age-keygen -y "$T/kit.key")"
   printf '%s\n' '  ENCRYPTION_KEY=enc-kit-0123456789abcdef0123456789abcdef' 'JWT_SECRET=jwt-kit-0123456789abcdef0123456789abcdef' \

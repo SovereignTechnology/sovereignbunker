@@ -76,8 +76,9 @@ MARKER="$STATE_DIR/allow-new-database"
 # The project name is fixed here (-p), from COMPOSE_PROJECT_NAME in the env or the checkout's
 # directory name, and the database volume it implies must already exist: a moved or renamed
 # checkout would otherwise start on a NEW, EMPTY database, with first-account registration open.
-# Only enroll-tpm.sh's one-time marker, which names the project it was written for, lets `up`
-# create it; the marker is dropped as soon as that volume exists (whoever created it).
+# Only enroll-tpm.sh's first-install marker, which names the project it was written for, lets `up`
+# create it. The marker is dropped only once that volume exists (whoever created it, on any
+# command), so a first `up` that fails before Compose creates the volume can simply be retried.
 PROJECT="$(sb_project_name "$SB_ROOT")"
 [ -n "$PROJECT" ] || { echo "error: could not derive a Compose project name" >&2; exit 1; }
 # `docker volume inspect` also fails when dockerd is down: never read that as "no volume".
@@ -89,7 +90,6 @@ elif [ "$CMD" = up ]; then
   [ ! -f "$MARKER" ] || IFS= read -r marker_project <"$MARKER" || true
   if [ -n "$marker_project" ] && [ "$marker_project" = "$PROJECT" ]; then
     echo "creating a NEW database volume ${PROJECT}_pgdata (first start after enrollment)"
-    rm -f -- "$MARKER"
   else
     echo "error: database volume ${PROJECT}_pgdata does not exist, and no first-install marker for project" >&2
     echo "'$PROJECT' ($MARKER)." >&2

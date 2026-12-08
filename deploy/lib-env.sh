@@ -229,9 +229,35 @@ sb_write_secret_files() {
 # own uid; nothing else should.
 SB_OWNER_UID="${SB_TEST_OWNER_UID:-0}"
 
+# sb_ancestors_safe PATH: nobody but root can rename or replace anything above PATH. Every
+# directory above it, on the path as written and on the path with symlinks resolved, must be owned
+# by root (or SB_OWNER_UID) and not group/world-writable, unless it has the sticky bit (/tmp): there
+# only an entry's owner can rename it, and the entry below is checked in turn. A symlink on the
+# written path must be owned by root (or SB_OWNER_UID); its own mode means nothing.
+sb_ancestors_safe() {
+  local start d uid mode
+  for start in "$(realpath -m -s -- "$1")" "$(realpath -m -- "$1")"; do
+    [ -n "$start" ] || { echo "error: cannot resolve $1" >&2; return 1; }
+    d="$start"
+    while [ "$d" != / ]; do
+      d="$(dirname -- "$d")"
+      read -r uid mode < <(stat -c '%u %a' -- "$d" 2>/dev/null) || { echo "error: cannot stat $d" >&2; return 1; }
+      if [ "$uid" != 0 ] && [ "$uid" != "$SB_OWNER_UID" ]; then
+        echo "error: $d (above $1) is owned by uid $uid, not root" >&2
+        return 1
+      fi
+      [ -L "$d" ] && continue
+      if (((8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0)); then
+        echo "error: $d (above $1) is group- or world-writable (mode $mode)" >&2
+        return 1
+      fi
+    done
+  done
+}
+
 # sb_path_safe PATH [private]: PATH exists, is not a symlink, is owned by SB_OWNER_UID and is not
-# group/world-writable; with `private`, it has no group/world permission bits at all.
-# Prints the reason (path, not content) and returns 1 otherwise.
+# group/world-writable, and so is everything above it (sb_ancestors_safe); with `private`, PATH has
+# no group/world permission bits at all. Prints the reason (path, not content) and returns 1 otherwise.
 sb_path_safe() {
   local p="$1" strict="${2:-}" uid mode
   if [ -L "$p" ]; then echo "error: $p is a symlink" >&2; return 1; fi
@@ -243,6 +269,7 @@ sb_path_safe() {
     echo "error: $p must not be accessible to group/others (mode $mode; expected 0700)" >&2
     return 1
   fi
+  sb_ancestors_safe "$p"
 }
 
 # sb_secret_dir_prepare DIR: create DIR (0700, root) if it does not exist (its parent must); an
@@ -254,6 +281,7 @@ sb_secret_dir_prepare() {
     [ -d "$d" ] || { echo "error: $d is not a directory" >&2; return 1; }
   else
     [ -d "$(dirname -- "$d")" ] || { echo "error: parent of $d does not exist" >&2; return 1; }
+    sb_ancestors_safe "$d" || return 1
     mkdir -m 0700 -- "$d" || return 1
     chown 0:0 -- "$d" || return 1
   fi

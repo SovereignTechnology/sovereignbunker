@@ -4,7 +4,9 @@
 # stack, then checks that no secret reaches a container's environment or Docker's on-disk container
 # state, that the API answers, that the web port is on loopback only, that Docker will not restart
 # the containers by itself, and that scripts/backup-db.sh works with no secret in its environment.
-# Tears the stack down (down -v) at the end.
+# Runs under its own throwaway Compose project (sbsmoke<random>, refused if anything of that name
+# exists) and tears only that project down (down -v) at the end: it never touches a live stack,
+# even when run from the production checkout. It does need ports 3000 and 8080 free.
 #
 # Run as root (the secret files are chowned for the containers' users): sudo bash deploy/test/compose-smoke.sh
 # Needs docker (compose v2), curl, openssl, age + age-keygen. Every secret is generated for the run
@@ -20,17 +22,23 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/sb-smoke.XXXXXX")"
 export CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run" SB_STATE_DIR="$T/state"
 mkdir -p "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY" "$SB_STATE_DIR"
 chmod 0700 "$T" "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY" "$SB_STATE_DIR"
-# What enroll-tpm.sh leaves on a first install (no database volume yet): run-compose.sh may create
-# one, for the project named in the marker (the env generated below sets no COMPOSE_PROJECT_NAME).
 # shellcheck source=deploy/lib-env.sh
 . deploy/lib-env.sh
-sb_project_name "$ROOT" >"$SB_STATE_DIR/allow-new-database"
+# A throwaway project of our own. `down -v` at the end runs only once the credential is proven to
+# select exactly this project (SMOKE_OWNED), so it can never remove another stack's volumes.
+SMOKE_PROJECT="sbsmoke$(openssl rand -hex 6)"
+SMOKE_OWNED=0
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
-  bash deploy/run-compose.sh down -v >/dev/null 2>&1 || true
+  if [ "$SMOKE_OWNED" = 1 ]; then bash deploy/run-compose.sh down -v >/dev/null 2>&1 || true; fi
   rm -rf "$T"
 }
 trap cleanup EXIT
+if docker volume inspect "${SMOKE_PROJECT}_pgdata" >/dev/null 2>&1 \
+  || [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$SMOKE_PROJECT")" ]; then
+  echo "refusing: project $SMOKE_PROJECT already exists" >&2
+  exit 2
+fi
 
 FAIL=0
 ok() { echo "ok   - $1"; }
@@ -43,14 +51,27 @@ cat >>"$CREDENTIALS_DIRECTORY/sovereignbunker.env" <<'EOF'
 WEBAUTHN_RP_NAME=Sovereign Bunker Smoke
   export LOG_LEVEL=info
 EOF
+echo "COMPOSE_PROJECT_NAME=$SMOKE_PROJECT" >>"$CREDENTIALS_DIRECTORY/sovereignbunker.env"
+sb_env_load "$CREDENTIALS_DIRECTORY/sovereignbunker.env" || { echo "refusing: generated env does not parse" >&2; exit 2; }
+if [ "$(sb_project_name "$ROOT")" != "$SMOKE_PROJECT" ]; then
+  echo "refusing: the credential does not select the throwaway project" >&2
+  exit 2
+fi
+SB_ENV=()
+SMOKE_OWNED=1
+# What enroll-tpm.sh leaves on a first install (no database volume yet): run-compose.sh may create
+# one, for the project named in the marker.
+echo "$SMOKE_PROJECT" >"$SB_STATE_DIR/allow-new-database"
 
 echo "building and starting the stack (run-compose.sh up -d) ..."
 bash deploy/run-compose.sh up -d
-if [ ! -e "$SB_STATE_DIR/allow-new-database" ]; then ok "first-install marker used up"; else nok "first-install marker still there"; fi
+if docker volume inspect "${SMOKE_PROJECT}_pgdata" >/dev/null 2>&1; then ok "database volume created under the throwaway project"; else nok "no ${SMOKE_PROJECT}_pgdata"; fi
+bash deploy/run-compose.sh ps >/dev/null
+if [ ! -e "$SB_STATE_DIR/allow-new-database" ]; then ok "first-install marker dropped once the volume exists"; else nok "first-install marker still there"; fi
 
-mapfile -t CONTAINERS < <(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$ROOT")
+mapfile -t CONTAINERS < <(docker ps -aq --filter "label=com.docker.compose.project=$SMOKE_PROJECT")
 [ "${#CONTAINERS[@]}" -eq 4 ] || nok "expected 4 containers, found ${#CONTAINERS[@]}"
-service_cid() { docker ps -aq --filter "label=com.docker.compose.project.working_dir=$ROOT" --filter "label=com.docker.compose.service=$1"; }
+service_cid() { docker ps -aq --filter "label=com.docker.compose.project=$SMOKE_PROJECT" --filter "label=com.docker.compose.service=$1"; }
 SERVER="$(service_cid server)"
 WEB="$(service_cid web)"
 
@@ -107,7 +128,7 @@ if [ "$code" = 200 ]; then ok "web on 127.0.0.1:8080 -> 200"; else nok "web on 1
 age-keygen -o "$T/backup.key" 2>/dev/null
 RECIPIENT="$(age-keygen -y "$T/backup.key")"
 if env -i PATH="$PATH" HOME="${HOME:-/root}" BACKUP_AGE_RECIPIENT="$RECIPIENT" BACKUP_DIR="$T/backups" \
-  bash scripts/backup-db.sh >"$T/backup.out" 2>&1; then ok "backup-db.sh ran without secrets in its environment"; else
+  COMPOSE_PROJECT_NAME="$SMOKE_PROJECT" bash scripts/backup-db.sh >"$T/backup.out" 2>&1; then ok "backup-db.sh ran without secrets in its environment"; else
   nok "backup-db.sh failed"
   cat "$T/backup.out"
 fi
@@ -120,7 +141,7 @@ fi
 
 # 6. Plain `docker compose` commands other than `up` (ps here; down/exec alike) work without the
 #    secret files (an operator's cut-over `docker compose down` runs before ./secrets exists).
-if env -i PATH="$PATH" HOME="${HOME:-/root}" docker compose --env-file /dev/null -f docker-compose.yml ps -q >/dev/null 2>"$T/ps.err"; then
+if env -i PATH="$PATH" HOME="${HOME:-/root}" docker compose --env-file /dev/null -p "$SMOKE_PROJECT" -f docker-compose.yml ps -q >/dev/null 2>"$T/ps.err"; then
   ok "plain 'docker compose ps' works without secret files"
 else
   nok "plain 'docker compose ps' fails without secret files: $(head -c 300 "$T/ps.err")"
