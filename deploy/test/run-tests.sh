@@ -237,7 +237,7 @@ OLD_PW_HEX="$(rk 8)"
 OLD_PW="${OLD_PW_HEX}+/1="     # needs URL escaping
 OLD_ENC="enc old $(rk)"        # spaces, as Compose allows them unquoted
 OLD_NSEC="$(rk)"
-printf '%s\n' 'DATABASE_URL=postgresql://bunker46:bunker46@localhost:5432/bunker46' "POSTGRES_PASSWORD=$OLD_PW" \
+printf '%s\n' "DATABASE_URL=postgresql://bunker46:$(rk 8)@localhost:5432/bunker46" "POSTGRES_PASSWORD=$OLD_PW" \
   "JWT_SECRET=$(rk)" "JWT_REFRESH_SECRET=$(rk)" \
   "  export ENCRYPTION_KEY=\"$OLD_ENC\"" 'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/old.env"
 bash "$MS" --dir "$T/s3" --from-env "$T/old.env" >/dev/null 2>&1
@@ -479,37 +479,82 @@ check "test harness: \$T stays private (0700)" test "$(stat -c %a "$T")" = 700
 check "enroll: --cred in an existing root-owned 0755 dir accepted" bash -c "en --cred '$T/okdir/sb.cred' >/dev/null 2>&1"
 check "enroll: ... and that dir's mode left alone (no chmod 0700)" test "$(stat -c %a "$T/okdir")" = 755
 
-# ---- docs/TPM-DEPLOY.md "Removing the mechanism", step 1, run as documented (paths redirected
-#      into the test dir): all or nothing, purpose keys kept, only non-secret lines in .env.
-BACK_BLOCK="$(awk '/^sudo sh -euc .$/ { on = 1; next } on && /^.$/ { exit } on { print }' "$ROOT/docs/TPM-DEPLOY.md")"
-BACK_BLOCK="${BACK_BLOCK//\/run\/sb-recover/$T/rr}"
-BACK_BLOCK="${BACK_BLOCK//\/etc\/sovereignbunker\/sovereignbunker.env.cred/$T/back.cred}"
-back_run() { (cd "$1" && env PATH="$T/sbin:$PATH" STUB_LOG=/dev/null sh -euc "$BACK_BLOCK") >"$T/back.out" 2>&1; }
-export BACK_BLOCK
-export -f back_run
-check "back to Compose: the documented step-1 block was found" grep -q 'make-secrets.sh --from-env' <<<"$BACK_BLOCK"
+# ---- to-compose.sh: the way back to plain Compose ("Removing the mechanism", step 1)
+# tc DIR [ENVFILE]: seal ENVFILE (default $T/back.env) with the stub and convert it in checkout DIR
+tc() {
+  local dir="$1" envf="${2:-$T/back.env}"
+  env PATH="$T/sbin:$PATH" STUB_LOG=/dev/null systemd-creds encrypt --name=sovereignbunker.env "$envf" "$T/back.cred" &&
+    env PATH="$T/sbin:${TC_PATH_PREFIX:-}$PATH" STUB_LOG=/dev/null bash "$dir/deploy/to-compose.sh" --cred "$T/back.cred"
+}
+export -f tc
+newco() { rm -rf "${T:?}/$1" && mkdir -m 0700 "$T/$1" && cp -a "$T/tree/deploy" "$T/$1/"; }
 BACK_NSEC="$(rk)"
-printf '%s\n' "POSTGRES_PASSWORD=$(rk 12)" "  export JWT_SECRET = $(rk)" "JWT_REFRESH_SECRET=$(rk)" \
-  "ENCRYPTION_KEY=$(rk)" "NSEC_ENCRYPTION_KEY=$BACK_NSEC" 'COMPOSE_PROJECT_NAME=oldproj' \
-  'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/back.env"
-env PATH="$T/sbin:$PATH" STUB_LOG=/dev/null systemd-creds encrypt --name=sovereignbunker.env "$T/back.env" "$T/back.cred"
-mkdir -m 0700 "$T/back"
-cp -a "$T/tree/deploy" "$T/back/"
-if back_run "$T/back" && grep -q '^converted' "$T/back.out"; then ok "back to Compose: step 1 converts"; else nok "back to Compose: step 1 converts"; cat "$T/back.out"; fi
-check "back to Compose: purpose key in use is kept" same_value "$T/back/secrets/nsec_encryption_key" "$T/back.env" NSEC_ENCRYPTION_KEY
-check "back to Compose: ENCRYPTION_KEY copied" same_value "$T/back/secrets/encryption_key" "$T/back.env" ENCRYPTION_KEY
-check "back to Compose: .env holds the settings (project included) and no secret key" \
-  bash -c "grep -qx 'COMPOSE_PROJECT_NAME=oldproj' '$T/back/.env' && grep -qx 'WEBAUTHN_RP_NAME=Sovereign Bunker' '$T/back/.env' \
-    && ! grep -qE 'PASSWORD|SECRET|ENCRYPTION_KEY' '$T/back/.env' && test \"\$(stat -c %a '$T/back/.env')\" = 600"
-mkdir -m 0700 "$T/back2" "$T/back2/secrets"
-cp -a "$T/tree/deploy" "$T/back2/"
-check "back to Compose: an existing ./secrets stops it before anything is written" \
-  bash -c "! back_run '$T/back2' && ! grep -q '^converted' '$T/back.out' && test ! -e '$T/back2/.env' -a -z \"\$(ls -A '$T/back2/secrets')\""
-printf 'garbage\n' >"$T/back.cred"
-mkdir -m 0700 "$T/back3"
-cp -a "$T/tree/deploy" "$T/back3/"
-check "back to Compose: a credential that does not decrypt stops it, nothing written" \
-  bash -c "! back_run '$T/back3' && test ! -e '$T/back3/secrets' -a ! -e '$T/back3/.env' -a ! -e '$T/back3/.env.new'"
+printf '%s\n' '# JWT_SECRET=this comment is not an assignment' "POSTGRES_PASSWORD=$(rk 12)" "  export JWT_SECRET = $(rk)" \
+  "JWT_REFRESH_SECRET=$(rk)" "ENCRYPTION_KEY=$(rk)" "NSEC_ENCRYPTION_KEY=$BACK_NSEC" 'COMPOSE_PROJECT_NAME=-Old_Proj' \
+  'WEBAUTHN_RP_NAME=Sovereign Bunker' "PUBLIC_BASE_URL='https://bunker.example/a\$b#c'" 'SB_SECRETS_DIR=/elsewhere' >"$T/back.env"
+newco back
+if tc "$T/back" >"$T/back.out" 2>&1 && grep -q '^converted' "$T/back.out"; then ok "to-compose: converts (a comment naming a secret key is ignored)"; else nok "to-compose: converts"; cat "$T/back.out"; fi
+check "to-compose: purpose key in use is kept" same_value "$T/back/secrets/nsec_encryption_key" "$T/back.env" NSEC_ENCRYPTION_KEY
+check "to-compose: ENCRYPTION_KEY copied" same_value "$T/back/secrets/encryption_key" "$T/back.env" ENCRYPTION_KEY
+check "to-compose: secret files 0400, dir 0700" \
+  test "$(stat -c %a "$T/back/secrets")|$(stat -c %a "$T/back/secrets/encryption_key")|$(stat -c %a "$T/back/secrets/db_password")" = "700|400|400"
+check "to-compose: .env 0600, no secret key, no denylisted key" \
+  bash -c "test \"\$(stat -c %a '$T/back/.env')\" = 600 && ! grep -qE '^[^#]*(PASSWORD|SECRET|ENCRYPTION_KEY|SB_SECRETS_DIR)' '$T/back/.env'"
+check "to-compose: project name normalised as the unit does" grep -qx 'COMPOSE_PROJECT_NAME=old_proj' "$T/back/.env"
+check "to-compose: ... and the step-2 command uses it" grep -qF 'docker compose -p old_proj up --build -d' "$T/back.out"
+check "to-compose: settings parse back to the same values" \
+  bash -c ". '$ROOT/deploy/lib-env.sh'; sb_env_load '$T/back/.env' && test \"\${SB_ENV[WEBAUTHN_RP_NAME]}|\${SB_ENV[PUBLIC_BASE_URL]}\" = 'Sovereign Bunker|https://bunker.example/a\$b#c'"
+check "to-compose: settings are single-quoted (literal in Compose too)" \
+  grep -qxF "PUBLIC_BASE_URL='https://bunker.example/a\$b#c'" "$T/back/.env"
+check "to-compose: output holds no value" bash -c "! grep -qF '$BACK_NSEC' '$T/back.out'"
+check "to-compose: no temporary file left" bash -c "! ls -A '$T/back' | grep -q tmp"
+
+newco back2
+mkdir -m 0700 "$T/back2/secrets"
+: >"$T/back2/secrets/keep-me"
+check "to-compose: an existing ./secrets refused, left untouched, nothing written" \
+  bash -c "! tc '$T/back2' >'$T/back2.out' 2>&1 && grep -q 'secrets already exists' '$T/back2.out' && test -e '$T/back2/secrets/keep-me' -a ! -e '$T/back2/.env' && ! ls -A '$T/back2' | grep -q tmp"
+newco back3
+echo 'KEEP=me' >"$T/back3/.env"
+check "to-compose: an existing .env refused, left untouched, nothing written" \
+  bash -c "! tc '$T/back3' >'$T/back3.out' 2>&1 && grep -q '.env already exists' '$T/back3.out' && test \"\$(cat '$T/back3/.env')\" = KEEP=me -a ! -e '$T/back3/secrets'"
+
+for bad in "WEBAUTHN_RP_NAME=\"Acme's\"" "WEBAUTHN_RP_NAME='Acme\\'"; do
+  cp "$T/back.env" "$T/backq.env"
+  echo "$bad" >>"$T/backq.env"
+  newco back4
+  tc "$T/back4" "$T/backq.env" >"$T/back4.out" 2>&1 && q_rc=0 || q_rc=$?
+  check "to-compose: value Compose would read differently refused, nothing written ($(printf %q "${bad#*=}"))" \
+    bash -c "test '$q_rc' -ne 0 && grep -q '^error: WEBAUTHN_RP_NAME:' '$T/back4.out' && test -z \"\$(ls -A '$T/back4' | grep -vx deploy)\""
+done
+
+# a failure after ./secrets is in place: everything this run wrote is removed
+newco back5
+mkdir -p "$T/failmv"
+cat >"$T/failmv/mv" <<STUB
+#!/usr/bin/env bash
+case "\${@: -1}" in */.env) exit 0 ;; esac   # "succeeds" without moving: the run must notice
+exec $(command -v mv) "\$@"
+STUB
+chmod +x "$T/failmv/mv"
+TC_PATH_PREFIX="$T/failmv:" tc "$T/back5" >"$T/back5.out" 2>&1 && f_rc=0 || f_rc=$?
+check "to-compose: failure at the last rename exits non-zero" test "$f_rc" -ne 0
+check "to-compose: ... and removes everything it wrote (secrets, temp files)" \
+  test -z "$(find "$T/back5" -mindepth 1 -maxdepth 1 ! -name deploy)"
+
+# a failure while the secret files are still being written: the temporary directory goes too
+newco back6
+mkdir -p "$T/failmv2"
+cat >"$T/failmv2/mv" <<STUB
+#!/usr/bin/env bash
+case "\${@: -1}" in */.secrets.tmp.*/encryption_key) exit 0 ;; esac   # leaves the temp file: refused
+exec $(command -v mv) "\$@"
+STUB
+chmod +x "$T/failmv2/mv"
+TC_PATH_PREFIX="$T/failmv2:" tc "$T/back6" >"$T/back6.out" 2>&1 && f_rc=0 || f_rc=$?
+check "to-compose: failure while writing the secret files exits non-zero" test "$f_rc" -ne 0
+check "to-compose: ... and leaves nothing behind (no temporary secrets directory)" \
+  test -z "$(find "$T/back6" -mindepth 1 -maxdepth 1 ! -name deploy)"
 
 # ---------------------------------------------------------------- export-recovery-kit.sh, backup-db.sh
 if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then

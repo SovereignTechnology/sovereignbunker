@@ -349,56 +349,43 @@ Environment=COMPOSE_PROJECT_NAME=sovereignbunker
 
 ## Removing the mechanism
 
-Convert the credential itself, which holds exactly the keys and settings in effect. Its secrets go
-to `./secrets`, **with `--keep-purpose-keys`**: the unit passes every key in the env to the server,
-so a `NSEC_`/`TOTP_ENCRYPTION_KEY` there is in use, and dropping it (the default of `--from-env`,
-meant for the old env-var Compose `.env`) makes every row encrypted under it unreadable. Its
-non-secret settings (`COMPOSE_PROJECT_NAME`, `WEBAUTHN_*`, `CORS_ORIGINS`, `PUBLIC_BASE_URL`,
-`ALLOW_REGISTRATION`, ...) go to `.env`, where plain Compose reads them.
+`deploy/to-compose.sh` converts the credential itself, which holds exactly the keys and settings in
+effect, into the files plain Compose reads:
 
-`make-secrets.sh` never overwrites, so `./secrets` and `.env` must not exist. A `./secrets` left
-from a plain-Compose setup before enrollment is not what the unit used: move it aside (and shred it
-once the new stack is checked). A `.env` should have been shredded at the cut-over; if one is left,
-move it aside as well.
+- `./secrets`: every secret key, **including `NSEC_`/`TOTP_ENCRYPTION_KEY`**. The unit passes every
+  key in the env to the server, so a purpose key there is in use; dropping it (the default of
+  `make-secrets.sh --from-env`, which is for the old env-var Compose `.env`) would make every row
+  encrypted under it unreadable.
+- `.env`: every non-secret setting (`WEBAUTHN_*`, `CORS_ORIGINS`, `PUBLIC_BASE_URL`,
+  `ALLOW_REGISTRATION`, ...), re-written as `KEY='value'`, which Compose and the unit both read
+  literally, plus `COMPOSE_PROJECT_NAME` set to the unit's own (normalised) project name.
 
-**Step 1, all or nothing.** The block stops at the first failure, before anything is shredded and
-before the unit is touched. The decrypted env stays on tmpfs (`/run/sb-recover`) until step 3. If
-it fails, fix the cause and run it again (a `./secrets` or `.env.new` the failed run left behind:
-shred and remove it first); if you give up, `sudo shred -u /run/sb-recover/sovereignbunker.env`
-(tmpfs is also cleared at reboot).
+It decrypts the credential into memory and parses it with the unit's parser (comments stay
+comments). It is all or nothing: before writing anything it refuses an existing `./secrets` or
+`.env` (move them aside: a `./secrets` from before enrollment is not what the unit used) and any
+value plain Compose would read differently (holding a `'` or a newline, or ending in `\`; it names
+the key). It writes under temporary names, renames at the end, and on any failure removes what that
+run wrote, never anything that was there before. It does not touch the unit.
+
+**Step 1.**
 
 ```sh
 cd /opt/sovereignbunker
-sudo sh -euc '
-  [ ! -e secrets ] || { echo "./secrets exists: move it aside first" >&2; exit 1; }
-  [ ! -e .env ] || { echo ".env exists: move it aside first" >&2; exit 1; }
-  install -d -m 0700 /run/sb-recover                       # tmpfs: the plaintext never hits the disk
-  systemd-creds decrypt --name=sovereignbunker.env \
-    /etc/sovereignbunker/sovereignbunker.env.cred /run/sb-recover/sovereignbunker.env
-  deploy/make-secrets.sh --from-env /run/sb-recover/sovereignbunker.env --keep-purpose-keys
-  # Every line but the secret keys (and SB_SECRETS_DIR, which only the unit sets) goes to .env.
-  secret="^[[:space:]]*(export[[:space:]]+)?(POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY|SB_SECRETS_DIR)[[:space:]]*="
-  (umask 077 && grep -Ev "$secret" /run/sb-recover/sovereignbunker.env >.env.new) || [ $? -eq 1 ]
-  # Independent second check (unanchored): any secret key assignment left anywhere stops it.
-  leak="(^|[^A-Z_])(POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY)[[:space:]]*="
-  if grep -Eq "$leak" .env.new; then echo "a secret line is left in .env.new" >&2; exit 1; fi
-  mv -n .env.new .env && [ ! -e .env.new ]
-  echo "converted: ./secrets and .env written"
-'
+sudo deploy/to-compose.sh        # prints "converted: ..." and the exact step-2 command
 ```
 
-**Step 2.** Only after step 1 printed `converted`: stop the unit and start plain Compose under the
-same project (the directory name, or the `COMPOSE_PROJECT_NAME` now in `.env`), then log in and
-check that your keys are listed.
+**Step 2.** Only after step 1 printed `converted`: run the command it printed. It stops the unit and
+starts plain Compose with `-p <the unit's project>`, so it uses the same database volume:
 
 ```sh
-sudo systemctl disable --now sovereignbunker.service && sudo docker compose up --build -d
+sudo systemctl disable --now sovereignbunker.service && cd /opt/sovereignbunker && sudo docker compose -p <project> up --build -d
 ```
 
-**Step 3.** Only after that check: remove the plaintext copy, the unit and the credential
-(permanent for the sealed copy; keep your offline `.env`).
+Log in and check that your keys are listed.
+
+**Step 3.** Only after that check: remove the unit and the credential (permanent for the sealed copy;
+keep your offline `.env`).
 
 ```sh
-sudo shred -u /run/sb-recover/sovereignbunker.env
 sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && sudo systemctl daemon-reload
 ```
