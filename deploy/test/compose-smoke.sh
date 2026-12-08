@@ -17,9 +17,11 @@ cd "$ROOT"
 for c in docker curl openssl age age-keygen; do command -v "$c" >/dev/null || { echo "missing: $c" >&2; exit 2; }; done
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/sb-smoke.XXXXXX")"
-export CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run"
-mkdir -p "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY"
-chmod 0700 "$T" "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY"
+export CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run" SB_STATE_DIR="$T/state"
+mkdir -p "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY" "$SB_STATE_DIR"
+chmod 0700 "$T" "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY" "$SB_STATE_DIR"
+# What enroll-tpm.sh leaves on a first install (no database volume yet): run-compose.sh may create one.
+: >"$SB_STATE_DIR/allow-new-database"
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   bash deploy/run-compose.sh down -v >/dev/null 2>&1 || true
@@ -41,6 +43,7 @@ EOF
 
 echo "building and starting the stack (run-compose.sh up -d) ..."
 bash deploy/run-compose.sh up -d
+if [ ! -e "$SB_STATE_DIR/allow-new-database" ]; then ok "first-install marker used up"; else nok "first-install marker still there"; fi
 
 mapfile -t CONTAINERS < <(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$ROOT")
 [ "${#CONTAINERS[@]}" -eq 4 ] || nok "expected 4 containers, found ${#CONTAINERS[@]}"

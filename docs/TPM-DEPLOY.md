@@ -51,16 +51,29 @@ blocks.
   `--tpm2-pcrs=` semantics used here. The enroll script refuses older versions. (A distribution
   backport may work, but is untested.)
 - A TPM 2.0 (`ls /dev/tpm0 /dev/tpmrm0` — either is fine)
-- docker compose (v2) working for root
-- Repo checked out at `/opt/sovereignbunker` (or edit the paths in `deploy/sovereignbunker.service`)
-- A plaintext `/opt/sovereignbunker/.env` with all production values. Make a fresh one with
-  `sudo deploy/make-secrets.sh --write-env /opt/sovereignbunker/.env` (generated
-  `POSTGRES_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`; mode `0600`), then
-  add your non-secret settings (`CORS_ORIGINS`, `WEBAUTHN_*`, `PUBLIC_BASE_URL`,
+- docker compose (v2) working for root, rootful Docker without user-namespace remapping. **Not
+  supported:** `userns-remap`, rootless Docker, and SELinux-enforcing hosts (the tmpfs secret
+  files carry no container label). They fail closed: the containers cannot read their secret
+  files, so the stack does not start.
+- Repo checked out at `/opt/sovereignbunker` (or edit the paths in `deploy/sovereignbunker.service`),
+  **owned by root and not group/world-writable**: the unit runs its scripts and builds its images
+  as root, so the enroll script refuses a tree anyone else could change
+  (`chown -R root:root /opt/sovereignbunker && chmod -R go-w /opt/sovereignbunker`).
+- A plaintext `/opt/sovereignbunker/.env` with all production values:
+  - **first install:** `sudo deploy/make-secrets.sh --write-env /opt/sovereignbunker/.env`
+    (generated `POSTGRES_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`; mode
+    `0600`);
+  - **coming from plain Compose** (`./secrets`):
+    `sudo deploy/make-secrets.sh --to-env /opt/sovereignbunker/.env` copies the secret files with
+    their exact values. **Never use `--write-env` here**: it makes a NEW `ENCRYPTION_KEY`, and
+    every stored nsec would become unreadable;
+
+  then add your non-secret settings (`CORS_ORIGINS`, `WEBAUTHN_*`, `PUBLIC_BASE_URL`,
   `ALLOW_REGISTRATION=false`, ...). It follows Compose's dotenv rules (`KEY=VALUE`, values with
   spaces need no quotes); `${...}` references, `$(...)`, backticks and multi-line values are
   refused, by the enroll script and by the unit alike. You will destroy or offline this file
   during enrollment.
+
 - An **offline recovery kit** (see below) exported and stored BEFORE enrollment. If the host dies
   AND you have no offline copy of the AES keys, the secrets are gone forever — and every stored
   nsec/TOTP ciphertext with them.
@@ -72,32 +85,69 @@ cd /opt/sovereignbunker
 # 0. export the recovery kit FIRST (see "Offline recovery kit" below), then:
 sudo deploy/enroll-tpm.sh                  # interactive; prompts before replacing an existing .cred
 # options: --env-file PATH   --shred   --pcrs 0+7   --yes   --cred PATH   --no-unit
+#          --allow-key-change   --replace-unreadable
 ```
 
-The script validates the env file with the unit's own parser (it must set `POSTGRES_PASSWORD`,
-`JWT_SECRET`, `JWT_REFRESH_SECRET` and `ENCRYPTION_KEY`), seals it with `host+tpm2` into a
-temporary file, **verifies that candidate by decrypting it and byte-comparing it with the source in
-a pipe** (no plaintext copy is written), and only then replaces the old `.cred`; on any failure the
-old credential stays untouched. It then installs and enables `sovereignbunker.service` and prints
-the cut-over steps. It does not start the service and does not delete your plaintext.
+The script:
+
+1. refuses a checkout that is not root-owned or is group/world-writable (see Prerequisites);
+2. validates the env file with the unit's own parser (it must set `POSTGRES_PASSWORD`,
+   `JWT_SECRET`, `JWT_REFRESH_SECRET` and `ENCRYPTION_KEY`);
+3. **refuses to change the keys existing data depends on** (`ENCRYPTION_KEY`, the purpose keys,
+   `POSTGRES_PASSWORD`; changed, dropped or newly added) compared with the credential it replaces
+   (decrypted into memory, never to a file) and with a plain-Compose `./secrets` directory if one
+   exists. It names the keys, never the values. A deliberate rotation passes `--allow-key-change`;
+   an old credential that cannot be decrypted any more (TPM reset) needs `--replace-unreadable`;
+4. seals the env with `host+tpm2` into a temporary file, **verifies that candidate by decrypting it
+   and byte-comparing it with the source in a pipe** (no plaintext copy is written), keeps the old
+   credential as `sovereignbunker.env.cred.prev` (`0600`) and only then replaces it; on any
+   failure the old credential stays untouched;
+5. records whether the database volume exists (see "Database volume" below);
+6. installs and enables `sovereignbunker.service` and prints the cut-over steps.
+
+It does not start the service and does not delete your plaintext. It creates
+`/etc/sovereignbunker` (`0700`) if missing; a directory that already exists is only checked
+(root-owned, not group/world-writable), never `chmod`ed.
+
+**The key compare is the gate, not the health check.** The server comes up "healthy" even with a
+wrong `ENCRYPTION_KEY`: rows it cannot decrypt are only logged. So never shred the old secrets
+because the stack looks healthy; shred them after the enroll script has compared them (it prints
+`checked: the env holds the same keys as .../secrets`) and you have logged in and seen your keys.
+
+**Database volume.** The unit fixes the Compose project name (`COMPOSE_PROJECT_NAME` from the env,
+else the checkout's directory name) and refuses to start when that project's `<project>_pgdata`
+volume does not exist: a moved or renamed checkout would otherwise start on a new, empty database
+with first-account registration open. Only on a first install (no volume when you enroll) does the
+script leave a one-time marker, `/etc/sovereignbunker/allow-new-database`, that lets the next start
+create it. If the checkout moved, set `COMPOSE_PROJECT_NAME` to the old project name
+(`docker volume ls | grep _pgdata`) in the env and re-enroll.
 
 ## Cut over
 
 The old containers must go first: `docker compose down` removes them, and with them their stored
 config, which holds the old secrets as environment values if they came from an older
-`docker-compose.yml`. Plain `down` keeps the database volume; never add `-v` here.
+`docker-compose.yml`. Plain `down` keeps the database volume; never add `-v` here. The build cache
+goes too: older images were built with `COPY . .` and no `.dockerignore`, so a cached layer can
+hold a plaintext `.env`.
 
 ```sh
 cd /opt/sovereignbunker
 sudo docker compose down                    # stop whatever runs the stack now (old unit, cron @reboot, ...)
+sudo docker builder prune -af               # drop build cache that may hold an old .env
 sudo systemctl start sovereignbunker
 sudo systemctl status sovereignbunker
 journalctl -u sovereignbunker -n 50 --no-pager
 curl -fsS http://127.0.0.1:8080/ >/dev/null && echo WEB-UP      # the web UI listens on loopback
-# app healthy? then remove the plaintext, and any secret files from a plain-Compose setup:
+# Log in and check that your keys are listed and can sign (health alone proves nothing about the
+# key, see above). Then remove the plaintext, and the secret files of a plain-Compose setup ONLY if
+# the enroll script printed "checked: the env holds the same keys as .../secrets":
 shred -u /opt/sovereignbunker/.env          # or --shred on the enroll invocation
 ls /opt/sovereignbunker/secrets 2>/dev/null && shred -u /opt/sovereignbunker/secrets/*
 ```
+
+The unit runs Compose in the foreground; on stop it also removes the stopped containers
+(`ExecStopPost=… down`, never the volumes). After 5 failed starts in 10 minutes (a credential that
+does not unseal, a crash loop) it stays failed until `systemctl reset-failed sovereignbunker`.
 
 **First account.** Whoever registers first owns the instance, so register before anyone else can
 reach it. The web UI is published on `127.0.0.1:8080` only (`WEB_BIND`, default `127.0.0.1`):
@@ -186,7 +236,8 @@ sudo install -d -m 0700 /run/sb-recover && cd /opt/sovereignbunker
 ```sh
 age -d -i /path/to/recipient-key.txt sovereignbunker-recovery-<UTC>.age | sudo tee /run/sb-recover/sovereignbunker.env >/dev/null
 sudo chmod 0600 /run/sb-recover/sovereignbunker.env
-sudo deploy/enroll-tpm.sh --env-file /run/sb-recover/sovereignbunker.env --shred --yes
+# --replace-unreadable: the old .cred cannot be decrypted after a TPM reset, so it cannot be compared
+sudo deploy/enroll-tpm.sh --env-file /run/sb-recover/sovereignbunker.env --shred --yes --replace-unreadable
 sudo systemctl start sovereignbunker
 # unauthenticated probe — 401 means the API is up (route exists behind auth):
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/bunker/status)" = 401 && echo API-UP
@@ -224,7 +275,8 @@ sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null 
 sudo shred -u /run/sb-recover/secrets/*
 
 # 3. Seal and start as in Scenario A.
-sudo deploy/enroll-tpm.sh --env-file /run/sb-recover/sovereignbunker.env --shred --yes
+# --replace-unreadable: the old .cred cannot be decrypted after a TPM reset, so it cannot be compared
+sudo deploy/enroll-tpm.sh --env-file /run/sb-recover/sovereignbunker.env --shred --yes --replace-unreadable
 sudo systemctl start sovereignbunker
 ```
 
@@ -266,11 +318,12 @@ environment (the dump runs over the container's local socket). Schedule it as in
 - **Same secrets, new seal** (e.g. after a scare): re-run `sudo deploy/enroll-tpm.sh` — it replaces
   the `.cred` only after the new one verifies byte-exact; restart the unit.
 - **Rotating `ENCRYPTION_KEY` itself**: different procedure — see the dual-key window in
-  `docs/KEY-MANAGEMENT.md`; do **not** just swap the value in the env file.
+  `docs/KEY-MANAGEMENT.md`; do **not** just swap the value in the env file (the enroll script
+  refuses that without `--allow-key-change`).
 - **Rotating `JWT_SECRET`/`JWT_REFRESH_SECRET`**: swap values, re-enroll, restart — existing
   sessions all invalidate (users re-login once). No data migration needed.
 - **Rotating `POSTGRES_PASSWORD`**: swap the value, then set the role password as in step 2 of
-  "Scenario A with the AES-only kit", re-enroll, restart.
+  "Scenario A with the AES-only kit", re-enroll with `--allow-key-change`, restart.
 
 ## Removing the mechanism
 

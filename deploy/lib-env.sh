@@ -8,10 +8,11 @@
 #   - blank lines and lines starting with '#' (after optional leading whitespace) are skipped
 #   - an optional leading `export ` is dropped
 #   - KEY=VALUE splits at the FIRST '='; KEY is [A-Za-z_][A-Za-z0-9_]*
-#   - unquoted values: leading/trailing whitespace trimmed, ` #...` (whitespace then #) is a comment,
-#     inner spaces are kept (`WEBAUTHN_RP_NAME=Sovereign Bunker` is "Sovereign Bunker")
+#   - unquoted values: leading/trailing spaces trimmed, ` #...` (a SPACE then #) is a comment,
+#     inner spaces are kept (`WEBAUTHN_RP_NAME=Sovereign Bunker` is "Sovereign Bunker"); a TAB in
+#     an unquoted value is refused
 #   - one matching pair of surrounding '...' or "..." is stripped; text after the closing quote may
-#     only be whitespace or a ` #` comment. Single quotes are literal.
+#     only be whitespace or a ` #` comment (`K='a'#x` is refused). Single quotes are literal.
 #   - REFUSED with an error (never a guess): `$` or a backtick outside single quotes (Compose would
 #     interpolate it, this parser would not); `${`, `$(` or a backtick in a secret value, quoted or
 #     not; a backslash inside double quotes (Compose escape sequences); a quote that does not close
@@ -76,21 +77,26 @@ sb_env_load() {
       fi
       val="${rest%%"$q"*}"
       rest="${rest#*"$q"}"
-      rest="${rest#"${rest%%[![:space:]]*}"}"
-      case "$rest" in '' | '#'*) ;; *)
+      # After the closing quote: nothing, whitespace, or a comment introduced by " #".
+      if ! [[ "$rest" =~ ^[[:space:]]*$ || "$rest" =~ ^\ +#.*$ ]]; then
         echo "error: $file:$n: $key: unexpected text after the closing quote" >&2
         bad=1
         continue
-        ;;
-      esac
+      fi
       if [ "$q" = '"' ] && [[ "$val" == *\\* ]]; then
         echo "error: $file:$n: $key: backslash escapes in double quotes are not supported (use single quotes)" >&2
         bad=1
         continue
       fi
     else
-      # Unquoted: the first whitespace-then-# starts a comment (Compose rule); then trim.
-      val="${val%%[[:space:]]#*}"
+      # Unquoted: only " #" (a space, then #) starts a comment, as in compose-go; then trim. A TAB
+      # is refused: whether Compose treats it as the start of a comment is not something to guess.
+      val="${val%% #*}"
+      if [[ "$val" == *$'\t'* ]]; then
+        echo "error: $file:$n: $key: TAB in an unquoted value (quote the value, or use spaces)" >&2
+        bad=1
+        continue
+      fi
       val="${val#"${val%%[![:space:]]*}"}"
       val="${val%"${val##*[![:space:]]}"}"
     fi
@@ -216,4 +222,90 @@ sb_write_secret_files() {
     fi
     echo "  $f"
   done
+}
+
+# ---- ownership / path safety (scripts that run as root must not trust a tree others can change)
+# uid that must own what root acts on. Tests that run unprivileged set SB_TEST_OWNER_UID to their
+# own uid; nothing else should.
+SB_OWNER_UID="${SB_TEST_OWNER_UID:-0}"
+
+# sb_path_safe PATH [private]: PATH exists, is not a symlink, is owned by SB_OWNER_UID and is not
+# group/world-writable; with `private`, it has no group/world permission bits at all.
+# Prints the reason (path, not content) and returns 1 otherwise.
+sb_path_safe() {
+  local p="$1" strict="${2:-}" uid mode
+  if [ -L "$p" ]; then echo "error: $p is a symlink" >&2; return 1; fi
+  if [ ! -e "$p" ]; then echo "error: $p does not exist" >&2; return 1; fi
+  read -r uid mode < <(stat -c '%u %a' -- "$p")
+  if [ "$uid" != "$SB_OWNER_UID" ]; then echo "error: $p is owned by uid $uid, not $SB_OWNER_UID" >&2; return 1; fi
+  if (((8#$mode & 8#022) != 0)); then echo "error: $p is group- or world-writable (mode $mode)" >&2; return 1; fi
+  if [ "$strict" = private ] && (((8#$mode & 8#077) != 0)); then
+    echo "error: $p must not be accessible to group/others (mode $mode; expected 0700)" >&2
+    return 1
+  fi
+}
+
+# sb_secret_dir_prepare DIR: create DIR (0700, root) if it does not exist (its parent must); an
+# existing DIR must be a real, private, root-owned directory. Never chmods/chowns what exists.
+sb_secret_dir_prepare() {
+  local d="$1"
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    sb_path_safe "$d" private || return 1
+    [ -d "$d" ] || { echo "error: $d is not a directory" >&2; return 1; }
+  else
+    [ -d "$(dirname -- "$d")" ] || { echo "error: parent of $d does not exist" >&2; return 1; }
+    mkdir -m 0700 -- "$d" || return 1
+    chown 0:0 -- "$d" || return 1
+  fi
+}
+
+# sb_read_secret_file FILE VARNAME: VARNAME := FILE's content minus ONE trailing newline (the
+# entrypoint's rule). The value goes into a variable, never to stdout.
+sb_read_secret_file() {
+  local -n _sb_out="$2"
+  local _v
+  _v="$(cat -- "$1" && printf x)" || return 1
+  _v="${_v%x}"
+  _sb_out="${_v%$'\n'}"
+}
+
+# sb_env_save NAME: copy SB_ENV into the associative array NAME (declare -A it first).
+sb_env_save() {
+  local -n _sb_dst="$1"
+  local k
+  _sb_dst=()
+  for k in "${!SB_ENV[@]}"; do _sb_dst["$k"]="${SB_ENV[$k]}"; done
+}
+
+# Keys whose change would make stored data unreadable or lock the app out of its database.
+SB_GUARDED_KEYS=(ENCRYPTION_KEY NSEC_ENCRYPTION_KEY TOTP_ENCRYPTION_KEY POSTGRES_PASSWORD)
+
+# sb_guarded_diff OLDNAME LABEL: compare SB_ENV against the associative array OLDNAME for
+# SB_GUARDED_KEYS (changed, dropped or added). Prints one line per differing key NAME; returns 1
+# if any differs. Values are compared in the shell and never printed.
+sb_guarded_diff() {
+  local -n _sb_old="$1"
+  local label="$2" k o n bad=0
+  for k in "${SB_GUARDED_KEYS[@]}"; do
+    o="${_sb_old[$k]-}"
+    n="${SB_ENV[$k]-}"
+    if [ "$o" != "$n" ]; then
+      if [ -z "$n" ]; then echo "  $k: set in $label, missing from the new env" >&2
+      elif [ -z "$o" ]; then echo "  $k: not set in $label, set in the new env (would activate it)" >&2
+      else echo "  $k: differs from $label" >&2
+      fi
+      bad=1
+    fi
+  done
+  return "$bad"
+}
+
+# sb_project_name ROOT: the Compose project name the unit uses: COMPOSE_PROJECT_NAME from the env if
+# set, else ROOT's directory name normalised as Compose does (lowercase, [a-z0-9_-]).
+sb_project_name() {
+  local p="${SB_ENV[COMPOSE_PROJECT_NAME]-}"
+  [ -n "$p" ] || p="$(basename -- "$1")"
+  p="$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  while [[ "$p" == [-_]* ]]; do p="${p:1}"; done
+  printf '%s' "$p"
 }

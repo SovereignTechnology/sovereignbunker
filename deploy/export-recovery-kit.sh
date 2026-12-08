@@ -79,6 +79,10 @@ fi
 [ -s "$TMP_OUT" ] || { echo "error: empty kit; no kit written" >&2; exit 1; }
 chmod 0600 "$TMP_OUT"
 mv -n "$TMP_OUT" "$OUT"
+if [ -e "$TMP_OUT" ]; then
+  echo "error: $OUT appeared while writing; nothing overwritten, no kit written" >&2
+  exit 1
+fi
 trap - EXIT
 
 echo "wrote $OUT"

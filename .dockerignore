@@ -1,8 +1,7 @@
-# Never send secrets or local state into an image build context (the Dockerfiles `COPY . .`).
-secrets/
-.env
-.env.*
-!.env.example
-backups/
-*.age
-*.cred
+# Never send secrets or local state into an image build context (the Dockerfiles `COPY . .`), at
+# any depth. No build needs .env.example either.
+**/secrets
+**/.env*
+**/backups
+**/*.age
+**/*.cred

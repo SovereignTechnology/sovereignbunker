@@ -206,12 +206,23 @@ sudo deploy/make-secrets.sh --from-env .env   # copies the secret values from .e
 # stored config holds the secrets as environment values) are removed. Plain `down` keeps the
 # database volume; never add -v here.
 sudo docker compose down
+sudo docker builder prune -af   # old build cache (COPY . . without .dockerignore) may hold .env
 sudo docker compose up --build -d
 ```
 
 `--from-env` reads `.env` with Compose's dotenv rules (and refuses `${...}` references or multi-line
 values rather than guessing); a `DATABASE_URL` line in `.env` is ignored, as it always was by
-`docker-compose.yml`. Deleted container config may linger in free blocks of an unencrypted disk.
+`docker-compose.yml`. `NSEC_ENCRYPTION_KEY` / `TOTP_ENCRYPTION_KEY` lines are **not** copied (their
+files are left empty, with a warning): the old `docker-compose.yml` never passed them to the server,
+so they were never in effect, and turning one on makes the server re-encrypt every nsec under it.
+Pass `--keep-purpose-keys` only to turn them on deliberately, after backing them up. Deleted
+container config may linger in free blocks of an unencrypted disk.
+
+Then log in and check that your keys are listed. The server comes up "healthy" even with a wrong
+`ENCRYPTION_KEY` (rows it cannot decrypt are only logged), so health is no proof that the key
+moved over intact. The Compose project name comes from the checkout's directory name: a moved or
+renamed checkout starts on a new, empty database volume (run it from the same directory, or set
+`COMPOSE_PROJECT_NAME`). The TPM unit refuses to start in that case.
 
 **Production deployment checklist:**
 

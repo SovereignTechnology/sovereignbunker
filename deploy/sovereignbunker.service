@@ -3,6 +3,10 @@ Description=SovereignBunker (Docker Compose stack, TPM-sealed credentials)
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
+# A failed unseal (or a crash loop) must not retry forever: after 5 failed starts in 10 minutes the
+# unit stays failed until `systemctl reset-failed sovereignbunker` (journalctl -u sovereignbunker).
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -20,6 +24,9 @@ UMask=0077
 # (deploy/compose.systemd.yml), so this unit, and only this unit, restarts the stack.
 ExecStart=/opt/sovereignbunker/deploy/run-compose.sh up
 ExecStop=/opt/sovereignbunker/deploy/run-compose.sh stop
+# Remove the stopped containers too (never the volumes): each start recreates them from the
+# credential. "-": a failure here (e.g. the credential never unsealed) does not fail the stop.
+ExecStopPost=-/opt/sovereignbunker/deploy/run-compose.sh down
 Restart=always
 RestartSec=5
 NoNewPrivileges=true

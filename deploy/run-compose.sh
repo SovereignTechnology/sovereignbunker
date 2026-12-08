@@ -68,9 +68,9 @@ sb_env_load "$CRED" || { echo "error: sovereignbunker.env was refused (see above
 sb_env_require POSTGRES_PASSWORD JWT_SECRET JWT_REFRESH_SECRET ENCRYPTION_KEY \
   || { echo "error: sovereignbunker.env lacks required secrets" >&2; exit 1; }
 
+sb_path_safe "$RUNTIME_DIRECTORY" private || { echo "error: refusing to use RUNTIME_DIRECTORY" >&2; exit 1; }
 SECRETS_DIR="$RUNTIME_DIRECTORY/secrets"
-(umask 077 && mkdir -p "$SECRETS_DIR")
-chmod 0700 "$SECRETS_DIR"
+sb_secret_dir_prepare "$SECRETS_DIR" || { echo "error: refusing to write secrets into $SECRETS_DIR" >&2; exit 1; }
 echo "writing secret files to $SECRETS_DIR:"
 sb_write_secret_files "$SECRETS_DIR"
 
@@ -89,6 +89,26 @@ for k in "${SB_ENV_ORDER[@]}"; do
 done
 export SB_SECRETS_DIR="$SECRETS_DIR"
 
-exec docker compose --env-file /dev/null \
+# The project name is fixed here (-p), from COMPOSE_PROJECT_NAME in the env or the checkout's
+# directory name, and the database volume it implies must already exist: a moved or renamed
+# checkout would otherwise start on a NEW, EMPTY database, with first-account registration open.
+# Only enroll-tpm.sh's one-time marker (first install, no volume at enrollment) lets `up` create it.
+PROJECT="$(sb_project_name "$SB_ROOT")"
+[ -n "$PROJECT" ] || { echo "error: could not derive a Compose project name" >&2; exit 1; }
+if [ "$CMD" = up ] && ! docker volume inspect "${PROJECT}_pgdata" >/dev/null 2>&1; then
+  MARKER="${SB_STATE_DIR:-/etc/sovereignbunker}/allow-new-database"
+  if [ -f "$MARKER" ]; then
+    echo "creating a NEW database volume ${PROJECT}_pgdata (first start after enrollment)"
+    rm -f -- "$MARKER"
+  else
+    echo "error: database volume ${PROJECT}_pgdata does not exist, and no first-install marker ($MARKER)." >&2
+    echo "A moved or renamed checkout changes the Compose project name: set COMPOSE_PROJECT_NAME in the" >&2
+    echo "env to the old one (docker volume ls | grep _pgdata) and re-enroll. A real new install: re-run" >&2
+    echo "deploy/enroll-tpm.sh, which allows one new database." >&2
+    exit 1
+  fi
+fi
+
+exec docker compose --env-file /dev/null -p "$PROJECT" \
   -f "$SB_ROOT/docker-compose.yml" -f "$SB_ROOT/deploy/compose.systemd.yml" \
   "${COMPOSE_ARGS[@]}"

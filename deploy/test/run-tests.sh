@@ -73,6 +73,12 @@ parse_refused "multi-line double quote refused" $'ENCRYPTION_KEY="abc\ndef"\n'
 parse_refused "multi-line single quote refused" "A='abc
 def'"
 parse_refused "text after closing quote refused" $'A="x"y\n'
+parse_refused "hash right after a closing quote refused" "K='a'#x"
+parse_ok "space-hash comment after a closing quote" "K='a' #x" K a
+parse_refused "TAB in an unquoted value refused" $'A=b\tc\n'
+parse_refused "TAB before # in an unquoted value refused" $'A=b\t# c\n'
+parse_ok "TAB inside quotes kept" $'A="b\tc"\n' A $'b\tc'
+parse_ok "only space-hash starts a comment" $'A=b#c # d\n' A 'b#c'
 parse_refused "backslash in double quotes refused" $'A="x\\ny"\n'
 parse_refused "line without = refused" $'JUSTAWORD\n'
 parse_refused "invalid name refused" $'1A=b\n'
@@ -135,13 +141,16 @@ check "entrypoint: stops before migrate when VAR and VAR_FILE are both set" \
 # ---------------------------------------------------------------- root-only: file-writing scripts
 # These scripts chown the secret files for the containers' users, so they need root. Without root
 # (an unprivileged CI guest), stub `id -u` (-> 0) and `chown` (records "uid path" instead) on PATH,
-# and read the owners from that record; modes and contents are checked on the real files.
+# read the owners from that record, and tell the scripts' ownership checks that this user stands in
+# for root (SB_TEST_OWNER_UID); modes and contents are checked on the real files.
 if [ "$(id -u)" -eq 0 ]; then
   mode_owner() { stat -c '%a %u' "$1"; }
 else
   echo "note - not root: id/chown stubbed, owners checked from the chown record"
   mkdir -p "$T/fakeroot"
   REAL_ID="$(command -v id)"
+  SB_TEST_OWNER_UID="$("$REAL_ID" -u)"
+  export SB_TEST_OWNER_UID
   cat >"$T/fakeroot/id" <<STUB
 #!/usr/bin/env bash
 if [ "\${1-}" = -u ]; then echo 0; else exec "$REAL_ID" "\$@"; fi
@@ -149,10 +158,11 @@ STUB
   cat >"$T/fakeroot/chown" <<'STUB'
 #!/usr/bin/env bash
 # Record the owner under the final name: mktemp names are .<name>.XXXXXX, renamed to <name>.
-f="$(basename -- "$2")"
+p="${@: -1}"
+f="$(basename -- "$p")"
 f="${f#.}"
 f="${f%.*}"
-echo "${1%%:*} $(cd "$(dirname -- "$2")" && pwd)/$f" >>"$CHOWN_LOG"
+echo "${1%%:*} $(cd "$(dirname -- "$p")" && pwd)/$f" >>"$CHOWN_LOG"
 STUB
   chmod +x "$T/fakeroot/id" "$T/fakeroot/chown"
   export CHOWN_LOG="$T/chown.log" PATH="$T/fakeroot:$PATH"
@@ -162,112 +172,225 @@ STUB
     echo "$(stat -c %a "$1") $(awk -v f="$p" '$2 == f { o = $1 } END { print o }' "$CHOWN_LOG")"
   }
 fi
-{
+MS="$ROOT/deploy/make-secrets.sh"
+export T ROOT
+# same_value FILE ENVFILE KEY: the file holds exactly the env's value (compared, never printed)
+same_value() {
+  bash -c '. "$1/deploy/lib-env.sh"; sb_env_load "$3" 2>/dev/null || exit 1; v=""; sb_read_secret_file "$2" v; [ "$v" = "${SB_ENV[$4]-}" ]' _ "$ROOT" "$1" "$2" "$3"
+}
 
-  # make-secrets: generate
-  D="$T/secrets"
-  if bash "$ROOT/deploy/make-secrets.sh" --dir "$D" >"$T/ms.out" 2>&1; then ok "make-secrets generates"; else nok "make-secrets generates"; cat "$T/ms.out"; fi
-  check "make-secrets: dir mode 0700" test "$(stat -c %a "$D")" = 700
-  check "make-secrets: db_password 0400 root" test "$(mode_owner "$D/db_password")" = "400 0"
-  for f in database_url jwt_secret jwt_refresh_secret encryption_key nsec_encryption_key totp_encryption_key; do
-    check "make-secrets: $f 0400 uid 1001" test "$(mode_owner "$D/$f")" = "400 1001"
-  done
-  check "make-secrets: postgres password is 48 hex" grep -qxE '[0-9a-f]{48}' "$D/db_password"
-  check "make-secrets: jwt_secret >= 48 chars" test "$(wc -c <"$D/jwt_secret")" -ge 48
-  check "make-secrets: purpose keys empty by default" test ! -s "$D/nsec_encryption_key" -a ! -s "$D/totp_encryption_key"
-  check "make-secrets: database_url holds the password" \
-    test "$(cat "$D/database_url")" = "postgresql://bunker46:$(cat "$D/db_password")@db:5432/bunker46"
-  check "make-secrets: output names files, holds no value" bash -c "! grep -qF -f '$D/db_password' '$T/ms.out' && ! grep -qF -f '$D/encryption_key' '$T/ms.out'"
-  sum1="$(cat "$D"/* | sha256sum)"
-  check "make-secrets: refuses to overwrite" bash -c "! bash '$ROOT/deploy/make-secrets.sh' --dir '$D' >/dev/null 2>&1"
-  check "make-secrets: files unchanged after refusal" test "$(cat "$D"/* | sha256sum)" = "$sum1"
-  bash "$ROOT/deploy/make-secrets.sh" --dir "$T/s2" --with-purpose-keys >/dev/null 2>&1
-  check "make-secrets: --with-purpose-keys fills them" test -s "$T/s2/nsec_encryption_key" -a -s "$T/s2/totp_encryption_key"
+# ---- make-secrets: generate
+D="$T/secrets"
+if bash "$MS" --dir "$D" >"$T/ms.out" 2>&1; then ok "make-secrets generates"; else nok "make-secrets generates"; cat "$T/ms.out"; fi
+check "make-secrets: new dir mode 0700, root" test "$(mode_owner "$D")" = "700 0"
+check "make-secrets: db_password 0400 root" test "$(mode_owner "$D/db_password")" = "400 0"
+for f in database_url jwt_secret jwt_refresh_secret encryption_key nsec_encryption_key totp_encryption_key; do
+  check "make-secrets: $f 0400 uid 1001" test "$(mode_owner "$D/$f")" = "400 1001"
+done
+check "make-secrets: postgres password is 48 hex" grep -qxE '[0-9a-f]{48}' "$D/db_password"
+check "make-secrets: jwt_secret >= 48 chars" test "$(wc -c <"$D/jwt_secret")" -ge 48
+check "make-secrets: purpose keys empty by default" test ! -s "$D/nsec_encryption_key" -a ! -s "$D/totp_encryption_key"
+check "make-secrets: database_url holds the password" \
+  test "$(cat "$D/database_url")" = "postgresql://bunker46:$(cat "$D/db_password")@db:5432/bunker46"
+check "make-secrets: output names files, holds no value" bash -c "! grep -qF -f '$D/db_password' '$T/ms.out' && ! grep -qF -f '$D/encryption_key' '$T/ms.out'"
+sum1="$(cat "$D"/* | sha256sum)"
+check "make-secrets: refuses to overwrite" bash -c "! bash '$MS' --dir '$D' >/dev/null 2>&1"
+check "make-secrets: files unchanged after refusal" test "$(cat "$D"/* | sha256sum)" = "$sum1"
+bash "$MS" --dir "$T/s2" --with-purpose-keys >/dev/null 2>&1
+check "make-secrets: --with-purpose-keys fills them" test -s "$T/s2/nsec_encryption_key" -a -s "$T/s2/totp_encryption_key"
 
-  # make-secrets: --write-env and --from-env
-  bash "$ROOT/deploy/make-secrets.sh" --write-env "$T/gen.env" >/dev/null 2>&1
-  check "make-secrets --write-env: mode 0600" test "$(stat -c %a "$T/gen.env")" = 600
-  check "make-secrets --write-env: parses with required keys" \
-    bash -c ". '$ROOT/deploy/lib-env.sh'; sb_env_load '$T/gen.env' && sb_env_require POSTGRES_PASSWORD JWT_SECRET JWT_REFRESH_SECRET ENCRYPTION_KEY"
-  check "make-secrets --write-env: refuses to overwrite" bash -c "! bash '$ROOT/deploy/make-secrets.sh' --write-env '$T/gen.env' >/dev/null 2>&1"
-  printf '%s\n' 'DATABASE_URL=postgresql://bunker46:bunker46@localhost:5432/bunker46' 'POSTGRES_PASSWORD=old+pw/1=' \
-    'JWT_SECRET=jwt-old-value-0123456789abcdef0123456789' 'JWT_REFRESH_SECRET=refresh-old-0123456789abcdef0123456789' \
-    '  export ENCRYPTION_KEY="enc old 0123456789abcdef0123456789"' 'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/old.env"
-  bash "$ROOT/deploy/make-secrets.sh" --dir "$T/s3" --from-env "$T/old.env" >/dev/null 2>&1
-  check "make-secrets --from-env: values copied" \
-    test "$(cat "$T/s3/db_password")|$(cat "$T/s3/encryption_key")" = "old+pw/1=|enc old 0123456789abcdef0123456789"
-  check "make-secrets --from-env: URL built from POSTGRES_PASSWORD, escaped, dev DATABASE_URL ignored" \
-    test "$(cat "$T/s3/database_url")" = 'postgresql://bunker46:old%2Bpw%2F1%3D@db:5432/bunker46'
-  printf 'ENCRYPTION_KEY=${X}\n' >"$T/bad.env"
-  check "make-secrets --from-env: refuses a reference, writes nothing" \
-    bash -c "! bash '$ROOT/deploy/make-secrets.sh' --dir '$T/s4' --from-env '$T/bad.env' >/dev/null 2>&1 && ! ls '$T/s4'/* >/dev/null 2>&1"
+# ---- make-secrets: directories it did not create are checked, never chmod/chowned
+mkdir -m 0755 "$T/pubdir"
+check "make-secrets: existing group/world-readable dir refused" bash -c "! bash '$MS' --dir '$T/pubdir' >/dev/null 2>&1"
+check "make-secrets: refused dir left as it was (0755, empty)" test "$(stat -c %a "$T/pubdir")|$(ls -A "$T/pubdir")" = "755|"
+mkdir -m 0700 "$T/realdir"
+ln -s "$T/realdir" "$T/linkdir"
+check "make-secrets: symlinked dir refused" bash -c "! bash '$MS' --dir '$T/linkdir' >/dev/null 2>&1 && test -z \"\$(ls -A '$T/realdir')\""
+mkdir -m 0700 "$T/privdir"
+check "make-secrets: existing private dir accepted" bash "$MS" --dir "$T/privdir" >/dev/null 2>&1
+check "make-secrets: missing parent refused" bash -c "! bash '$MS' --dir '$T/no/such/dir' >/dev/null 2>&1"
 
-  # run-compose with a stub docker that records its args and the NAMES in its environment
-  mkdir -p "$T/bin" "$T/creds" "$T/run"
-  cat >"$T/bin/docker" <<'STUB'
+# ---- make-secrets: --write-env, --from-env, --to-env
+bash "$MS" --write-env "$T/gen.env" >/dev/null 2>&1
+check "make-secrets --write-env: mode 0600" test "$(stat -c %a "$T/gen.env")" = 600
+check "make-secrets --write-env: parses with required keys" \
+  bash -c ". '$ROOT/deploy/lib-env.sh'; sb_env_load '$T/gen.env' && sb_env_require POSTGRES_PASSWORD JWT_SECRET JWT_REFRESH_SECRET ENCRYPTION_KEY"
+check "make-secrets --write-env: refuses to overwrite" bash -c "! bash '$MS' --write-env '$T/gen.env' >/dev/null 2>&1"
+printf '%s\n' 'DATABASE_URL=postgresql://bunker46:bunker46@localhost:5432/bunker46' 'POSTGRES_PASSWORD=old+pw/1=' \
+  'JWT_SECRET=jwt-old-value-0123456789abcdef0123456789' 'JWT_REFRESH_SECRET=refresh-old-0123456789abcdef0123456789' \
+  '  export ENCRYPTION_KEY="enc old 0123456789abcdef0123456789"' 'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/old.env"
+bash "$MS" --dir "$T/s3" --from-env "$T/old.env" >/dev/null 2>&1
+check "make-secrets --from-env: values copied" \
+  test "$(cat "$T/s3/db_password")|$(cat "$T/s3/encryption_key")" = "old+pw/1=|enc old 0123456789abcdef0123456789"
+check "make-secrets --from-env: URL built from POSTGRES_PASSWORD, escaped, dev DATABASE_URL ignored" \
+  test "$(cat "$T/s3/database_url")" = 'postgresql://bunker46:old%2Bpw%2F1%3D@db:5432/bunker46'
+cp "$T/old.env" "$T/oldp.env"
+printf '%s\n' 'NSEC_ENCRYPTION_KEY=nsec-old-0123456789abcdef0123456789abcdef' >>"$T/oldp.env"
+bash "$MS" --dir "$T/s3p" --from-env "$T/oldp.env" >"$T/s3p.out" 2>&1
+check "make-secrets --from-env: inactive purpose key NOT copied by default (file empty)" test ! -s "$T/s3p/nsec_encryption_key"
+check "make-secrets --from-env: ... and a warning names it, without its value" \
+  bash -c "grep -q 'NOT copying NSEC_ENCRYPTION_KEY' '$T/s3p.out' && ! grep -q nsec-old '$T/s3p.out'"
+bash "$MS" --dir "$T/s3k" --from-env "$T/oldp.env" --keep-purpose-keys >/dev/null 2>&1
+check "make-secrets --from-env --keep-purpose-keys: copied" same_value "$T/s3k/nsec_encryption_key" "$T/oldp.env" NSEC_ENCRYPTION_KEY
+printf 'ENCRYPTION_KEY=${X}\n' >"$T/bad.env"
+check "make-secrets --from-env: refuses a reference, writes nothing" \
+  bash -c "! bash '$MS' --dir '$T/s4' --from-env '$T/bad.env' >/dev/null 2>&1 && ! ls '$T/s4'/* >/dev/null 2>&1"
+bash "$MS" --dir "$T/s2" --to-env "$T/to.env" >"$T/to.out" 2>&1
+check "make-secrets --to-env: mode 0600" test "$(stat -c %a "$T/to.env")" = 600
+for pair in db_password:POSTGRES_PASSWORD jwt_secret:JWT_SECRET jwt_refresh_secret:JWT_REFRESH_SECRET \
+  encryption_key:ENCRYPTION_KEY nsec_encryption_key:NSEC_ENCRYPTION_KEY totp_encryption_key:TOTP_ENCRYPTION_KEY; do
+  check "make-secrets --to-env: ${pair#*:} equals ${pair%%:*}" same_value "$T/s2/${pair%%:*}" "$T/to.env" "${pair#*:}"
+done
+check "make-secrets --to-env: output holds no value" bash -c "! grep -qF -f '$T/s2/encryption_key' '$T/to.out'"
+check "make-secrets --to-env: refuses to overwrite" bash -c "! bash '$MS' --dir '$T/s2' --to-env '$T/to.env' >/dev/null 2>&1"
+check "make-secrets --to-env: refuses an unsafe dir" bash -c "! bash '$MS' --dir '$T/linkdir' --to-env '$T/to2.env' >/dev/null 2>&1 && test ! -e '$T/to2.env'"
+
+# ---- run-compose with a stub docker: records compose args and the NAMES in its environment;
+#      `docker volume inspect` exits STUB_VOLUME_RC (0 = the volume exists)
+mkdir -p "$T/bin" "$T/creds" "$T/rstate"
+mkdir -m 0700 "$T/run"
+cat >"$T/bin/docker" <<'STUB'
 #!/usr/bin/env bash
+[ "${1-} ${2-}" = "volume inspect" ] && exit "${STUB_VOLUME_RC:-0}"
 printf '%s\n' "$@" >"$STUB_LOG.args"
 env | cut -d= -f1 | sort >"$STUB_LOG.envnames"
 printf '%s' "${WEBAUTHN_RP_NAME-}" >"$STUB_LOG.rpname"
 STUB
-  chmod +x "$T/bin/docker"
-  cp "$T/old.env" "$T/creds/sovereignbunker.env"
-  printf 'LD_PRELOAD=/x.so\n' >>"$T/creds/sovereignbunker.env"
-  rc() { env PATH="$T/bin:$PATH" STUB_LOG="$T/stub" CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run" \
-    ENCRYPTION_KEY=from-caller bash "$ROOT/deploy/run-compose.sh" "$@"; }
-  if rc up -d >"$T/rc.out" 2>&1; then ok "run-compose up -d runs"; else nok "run-compose up -d runs"; cat "$T/rc.out"; fi
-  check "run-compose: secrets dir 0700" test "$(stat -c %a "$T/run/secrets")" = 700
-  check "run-compose: encryption_key file 0400 uid 1001 with the value" \
-    test "$(mode_owner "$T/run/secrets/encryption_key")|$(cat "$T/run/secrets/encryption_key")" = "400 1001|enc old 0123456789abcdef0123456789"
-  check "run-compose: db_password 0400 root" test "$(mode_owner "$T/run/secrets/db_password")" = "400 0"
-  check "run-compose: no secret key name in compose's environment" \
-    bash -c "! grep -qxE 'POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY' '$T/stub.envnames'"
-  check "run-compose: LD_PRELOAD from the env file not exported" bash -c "! grep -qx LD_PRELOAD '$T/stub.envnames'"
-  check "run-compose: non-secret value with a space exported intact" test "$(cat "$T/stub.rpname")" = 'Sovereign Bunker'
-  check "run-compose: SB_SECRETS_DIR exported" grep -qx SB_SECRETS_DIR "$T/stub.envnames"
-  check "run-compose: compose args" test "$(tr '\n' ' ' <"$T/stub.args")" = \
-    "compose --env-file /dev/null -f $ROOT/docker-compose.yml -f $ROOT/deploy/compose.systemd.yml up -d "
-  rc up >/dev/null 2>&1
-  check "run-compose: unit mode is foreground --abort-on-container-exit" \
-    test "$(tail -n 2 "$T/stub.args" | tr '\n' ' ')" = "up --abort-on-container-exit "
-  check "run-compose: rejects extra args" bash -c "! env CREDENTIALS_DIRECTORY='$T/creds' RUNTIME_DIRECTORY='$T/run' bash '$ROOT/deploy/run-compose.sh' up --build >/dev/null 2>&1"
-  cp "$T/bad.env" "$T/creds/sovereignbunker.env"
-  check "run-compose: refuses an env with a reference" bash -c "! env PATH='$T/bin:$PATH' STUB_LOG='$T/stub2' CREDENTIALS_DIRECTORY='$T/creds' RUNTIME_DIRECTORY='$T/run' bash '$ROOT/deploy/run-compose.sh' up -d >/dev/null 2>&1 && test ! -e '$T/stub2.args'"
+chmod +x "$T/bin/docker"
+cp "$T/old.env" "$T/creds/sovereignbunker.env"
+printf '%s\n' 'LD_PRELOAD=/x.so' 'COMPOSE_PROJECT_NAME=-Smoke_Proj' >>"$T/creds/sovereignbunker.env"
+rc() { env PATH="$T/bin:$PATH" STUB_LOG="$T/stub" CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run" \
+  SB_STATE_DIR="$T/rstate" ENCRYPTION_KEY=from-caller bash "$ROOT/deploy/run-compose.sh" "$@"; }
+export -f rc
+if rc up -d >"$T/rc.out" 2>&1; then ok "run-compose up -d runs"; else nok "run-compose up -d runs"; cat "$T/rc.out"; fi
+check "run-compose: secrets dir 0700 root" test "$(mode_owner "$T/run/secrets")" = "700 0"
+check "run-compose: encryption_key file 0400 uid 1001 with the value" \
+  test "$(mode_owner "$T/run/secrets/encryption_key")|$(cat "$T/run/secrets/encryption_key")" = "400 1001|enc old 0123456789abcdef0123456789"
+check "run-compose: db_password 0400 root" test "$(mode_owner "$T/run/secrets/db_password")" = "400 0"
+check "run-compose: no secret key name in compose's environment" \
+  bash -c "! grep -qxE 'POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY' '$T/stub.envnames'"
+check "run-compose: LD_PRELOAD from the env file not exported" bash -c "! grep -qx LD_PRELOAD '$T/stub.envnames'"
+check "run-compose: non-secret value with a space exported intact" test "$(cat "$T/stub.rpname")" = 'Sovereign Bunker'
+check "run-compose: SB_SECRETS_DIR exported" grep -qx SB_SECRETS_DIR "$T/stub.envnames"
+check "run-compose: compose args (project fixed with -p, normalised)" test "$(tr '\n' ' ' <"$T/stub.args")" = \
+  "compose --env-file /dev/null -p smoke_proj -f $ROOT/docker-compose.yml -f $ROOT/deploy/compose.systemd.yml up -d "
+rc up >/dev/null 2>&1
+check "run-compose: unit mode is foreground --abort-on-container-exit" \
+  test "$(tail -n 2 "$T/stub.args" | tr '\n' ' ')" = "up --abort-on-container-exit "
+rm -f "$T/stub.args"
+check "run-compose: missing database volume, no marker: refused before compose" \
+  bash -c "! STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test ! -e '$T/stub.args'"
+: >"$T/rstate/allow-new-database"
+check "run-compose: missing volume with the first-install marker: proceeds" bash -c "STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test -e '$T/stub.args'"
+check "run-compose: ... and the marker is used up" test ! -e "$T/rstate/allow-new-database"
+check "run-compose: rejects extra args" bash -c "! env CREDENTIALS_DIRECTORY='$T/creds' RUNTIME_DIRECTORY='$T/run' bash '$ROOT/deploy/run-compose.sh' up --build >/dev/null 2>&1"
+chmod 0755 "$T/run"
+check "run-compose: refuses a RUNTIME_DIRECTORY open to others" bash -c "! rc up -d >/dev/null 2>&1"
+chmod 0700 "$T/run"
+cp "$T/bad.env" "$T/creds/sovereignbunker.env"
+check "run-compose: refuses an env with a reference" bash -c "! env PATH='$T/bin:$PATH' STUB_LOG='$T/stub2' CREDENTIALS_DIRECTORY='$T/creds' RUNTIME_DIRECTORY='$T/run' bash '$ROOT/deploy/run-compose.sh' up -d >/dev/null 2>&1 && test ! -e '$T/stub2.args'"
 
-  # enroll-tpm with stub systemd tools: "encrypt" = base64 with a header, "decrypt" = reverse;
-  # STUB_CORRUPT=1 makes decrypt return different bytes.
-  mkdir -p "$T/sbin"
-  cat >"$T/sbin/systemctl" <<'STUB'
+# ---- enroll-tpm with stub systemd tools: "encrypt" = a unique header + base64, "decrypt" =
+#      reverse; STUB_CORRUPT=1 makes decrypt of a CANDIDATE (temp) credential return other bytes.
+#      It runs from a copy of the tree with sane ownership/modes (its own tree check needs that).
+mkdir -p "$T/sbin" "$T/tree/deploy" "$T/tree/apps/server" "$T/tree/apps/web"
+cp "$ROOT"/deploy/*.sh "$ROOT/deploy/compose.systemd.yml" "$ROOT/deploy/sovereignbunker.service" "$T/tree/deploy/"
+cp "$ROOT/docker-compose.yml" "$T/tree/"
+cp "$ROOT/apps/server/Dockerfile" "$T/tree/apps/server/"
+cp "$ROOT/apps/web/Dockerfile" "$T/tree/apps/web/"
+chmod -R go-w "$T/tree"
+cat >"$T/sbin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1-}" = --version ]; then echo "systemd ${STUB_SYSTEMD_VERSION:-252} (${STUB_SYSTEMD_VERSION:-252}.1-1)"; exit 0; fi
 exit 0
 STUB
-  cat >"$T/sbin/systemd-creds" <<'STUB'
+cat >"$T/sbin/systemd-creds" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >>"$STUB_LOG"
 case "$1" in
   encrypt) in="${@: -2:1}"; out="${@: -1}"; { echo "STUBCRED $(date +%s%N)"; base64 -w0 <"$in"; } >"$out" ;;
-  decrypt) in="${@: -2:1}"; tail -n +2 "$in" | base64 -d; [ "${STUB_CORRUPT:-0}" = 1 ] && echo extra; true ;;
+  decrypt)
+    in="${@: -2:1}"
+    [ "$(head -c 8 "$in")" = STUBCRED ] || { echo "stub: not a credential" >&2; exit 1; }
+    tail -n +2 "$in" | base64 -d
+    case "$in" in */.sovereignbunker.env.cred.*) [ "${STUB_CORRUPT:-0}" = 1 ] && echo extra ;; esac
+    true
+    ;;
 esac
 STUB
-  chmod +x "$T/sbin/systemctl" "$T/sbin/systemd-creds"
-  bash "$ROOT/deploy/make-secrets.sh" --write-env "$T/enroll.env" >/dev/null 2>&1
-  en() { env PATH="$T/sbin:$PATH" STUB_LOG="$T/creds.log" SB_ENROLL_TEST_NO_TPM=1 \
-    bash "$ROOT/deploy/enroll-tpm.sh" --env-file "$T/enroll.env" --cred "$T/etc/sb.cred" --no-unit --yes "$@"; }
-  if en >"$T/en.out" 2>&1; then ok "enroll: seals and verifies"; else nok "enroll: seals and verifies"; cat "$T/en.out"; fi
-  check "enroll: credential 0600" test "$(stat -c %a "$T/etc/sb.cred")" = 600
-  check "enroll: default passes --tpm2-pcrs= (empty) explicitly" grep -qx -- '--tpm2-pcrs=' "$T/creds.log"
-  : >"$T/creds.log"
-  en --pcrs 0,7 >/dev/null 2>&1
-  check "enroll: --pcrs 0,7 becomes --tpm2-pcrs=0+7" grep -qx -- '--tpm2-pcrs=0+7' "$T/creds.log"
-  check "enroll: bad --pcrs refused" bash -c "! env PATH='$T/sbin:$PATH' STUB_LOG=/dev/null SB_ENROLL_TEST_NO_TPM=1 bash '$ROOT/deploy/enroll-tpm.sh' --env-file '$T/enroll.env' --cred '$T/etc/x.cred' --no-unit --yes --pcrs '0;7' >/dev/null 2>&1"
-  sum_before="$(sha256sum <"$T/etc/sb.cred")"
-  check "enroll: verification failure exits non-zero" bash -c "! env PATH='$T/sbin:$PATH' STUB_LOG=/dev/null STUB_CORRUPT=1 SB_ENROLL_TEST_NO_TPM=1 bash '$ROOT/deploy/enroll-tpm.sh' --env-file '$T/enroll.env' --cred '$T/etc/sb.cred' --no-unit --yes --pcrs 7 >/dev/null 2>&1"
-  check "enroll: verification failure keeps the old credential" test "$(sha256sum <"$T/etc/sb.cred")" = "$sum_before"
-  check "enroll: no candidate left behind" bash -c "! ls -A '$T/etc' | grep -q '^\.sovereignbunker'"
-  check "enroll: systemd 249 refused" bash -c "! env PATH='$T/sbin:$PATH' STUB_LOG=/dev/null STUB_SYSTEMD_VERSION=249 SB_ENROLL_TEST_NO_TPM=1 bash '$ROOT/deploy/enroll-tpm.sh' --env-file '$T/enroll.env' --cred '$T/etc/y.cred' --no-unit --yes >/dev/null 2>&1"
-  check "enroll: env with a reference refused" bash -c "! env PATH='$T/sbin:$PATH' STUB_LOG=/dev/null SB_ENROLL_TEST_NO_TPM=1 bash '$ROOT/deploy/enroll-tpm.sh' --env-file '$T/bad.env' --cred '$T/etc/z.cred' --no-unit --yes >/dev/null 2>&1 && test ! -e '$T/etc/z.cred'"
-}
+cp "$T/bin/docker" "$T/sbin/docker"
+chmod +x "$T/sbin/systemctl" "$T/sbin/systemd-creds"
+bash "$MS" --write-env "$T/enroll.env" >/dev/null 2>&1
+EN="$T/tree/deploy/enroll-tpm.sh"
+en() { env PATH="$T/sbin:$PATH" STUB_LOG="$T/creds.log" SB_ENROLL_TEST_NO_TPM=1 SB_STATE_DIR="$T/state" \
+  bash "$EN" --env-file "$T/enroll.env" --cred "$T/etc/sb.cred" --no-unit --yes "$@"; }
+cred_sum() { sha256sum <"$T/etc/sb.cred"; }
+export EN
+export -f en
+if STUB_VOLUME_RC=1 en >"$T/en.out" 2>&1; then ok "enroll: seals and verifies"; else nok "enroll: seals and verifies"; cat "$T/en.out"; fi
+check "enroll: new credential dir 0700, credential 0600" test "$(stat -c %a "$T/etc")|$(stat -c %a "$T/etc/sb.cred")" = "700|600"
+check "enroll: default passes --tpm2-pcrs= (empty) explicitly" grep -qx -- '--tpm2-pcrs=' "$T/creds.log"
+check "enroll: no database volume -> first-install marker written" test -e "$T/state/allow-new-database"
+: >"$T/creds.log"
+en --pcrs 0,7 >"$T/en2.out" 2>&1
+check "enroll: --pcrs 0,7 becomes --tpm2-pcrs=0+7" grep -qx -- '--tpm2-pcrs=0+7' "$T/creds.log"
+check "enroll: re-enroll keeps the old credential as .prev (0600)" test "$(stat -c %a "$T/etc/sb.cred.prev" 2>/dev/null)" = 600
+check "enroll: database volume exists -> marker removed" test ! -e "$T/state/allow-new-database"
+check "enroll: bad --pcrs refused" bash -c "! env PATH='$T/sbin:$PATH' STUB_LOG=/dev/null SB_ENROLL_TEST_NO_TPM=1 SB_STATE_DIR='$T/state' bash '$EN' --env-file '$T/enroll.env' --cred '$T/etc/x.cred' --no-unit --yes --pcrs '0;7' >/dev/null 2>&1"
+sum_before="$(cred_sum)"
+check "enroll: verification failure exits non-zero" bash -c "! STUB_CORRUPT=1 en --pcrs 7 >/dev/null 2>&1"
+check "enroll: verification failure keeps the old credential" test "$(cred_sum)" = "$sum_before"
+check "enroll: no candidate left behind" bash -c "! ls -A '$T/etc' | grep -q '^\.sovereignbunker'"
+check "enroll: systemd 249 refused" bash -c "! STUB_SYSTEMD_VERSION=249 en --cred '$T/etc/y.cred' >/dev/null 2>&1"
+check "enroll: env with a reference refused" bash -c "! en --env-file '$T/bad.env' --cred '$T/etc/z.cred' >/dev/null 2>&1 && test ! -e '$T/etc/z.cred'"
+
+# key changes against the credential being replaced
+grep -v '^ENCRYPTION_KEY=' "$T/enroll.env" >"$T/changed.env"
+echo "ENCRYPTION_KEY='changed-0123456789abcdef0123456789abcdef'" >>"$T/changed.env"
+sum_before="$(cred_sum)"
+en --env-file "$T/changed.env" >"$T/kc.out" 2>&1
+check "enroll: changed ENCRYPTION_KEY refused" test "$(cred_sum)" = "$sum_before"
+check "enroll: ... naming the key, never a value" bash -c "grep -q 'ENCRYPTION_KEY: differs' '$T/kc.out' && ! grep -q 'changed-0123' '$T/kc.out'"
+cp "$T/enroll.env" "$T/added.env"
+echo "NSEC_ENCRYPTION_KEY='added-0123456789abcdef0123456789abcdef'" >>"$T/added.env"
+check "enroll: activating a purpose key refused" bash -c "! en --env-file '$T/added.env' >/dev/null 2>&1"
+check "enroll: --allow-key-change accepts the change" bash -c "en --env-file '$T/changed.env' --allow-key-change >/dev/null 2>&1"
+check "enroll: ... and the old credential is kept as .prev" bash -c "PATH='$T/sbin:$PATH' STUB_LOG=/dev/null systemd-creds decrypt --name=sovereignbunker.env '$T/etc/sb.cred.prev' - | cmp -s - '$T/enroll.env'"
+check "enroll: changing it back needs --allow-key-change too" bash -c "! en >/dev/null 2>&1"
+en --allow-key-change >/dev/null 2>&1
+printf 'garbage\n' >"$T/etc/sb.cred"
+check "enroll: unreadable old credential refused" bash -c "! en >/dev/null 2>&1"
+check "enroll: --replace-unreadable replaces it" bash -c "en --replace-unreadable >/dev/null 2>&1"
+
+# key changes against a plain-Compose <repo>/secrets
+mkdir -m 0700 "$T/tree/secrets"
+printf '%s' 'other-0123456789abcdef0123456789abcdef' >"$T/tree/secrets/encryption_key"
+check "enroll: env differing from <repo>/secrets refused" bash -c "! en >/dev/null 2>&1"
+bash -c '. "$1/deploy/lib-env.sh"; sb_env_load "$2"; printf "%s\n" "${SB_ENV[ENCRYPTION_KEY]}" >"$3/encryption_key"; printf "%s" "${SB_ENV[POSTGRES_PASSWORD]}" >"$3/db_password"' \
+  _ "$ROOT" "$T/enroll.env" "$T/tree/secrets"
+if en >"$T/sd.out" 2>&1 && grep -q "checked: the env holds the same keys as" "$T/sd.out"; then ok "enroll: env equal to <repo>/secrets accepted (trailing newline ignored)"; else nok "enroll: env equal to <repo>/secrets accepted"; cat "$T/sd.out"; fi
+printf '%s' 'nsec-0123456789abcdef0123456789abcdef' >"$T/tree/secrets/nsec_encryption_key"
+check "enroll: purpose key active in <repo>/secrets but missing from the env refused" bash -c "! en >/dev/null 2>&1"
+rm -r "${T:?}/tree/secrets"
+
+# the tree root runs: nobody but root may change it
+chmod g+w "$T/tree/deploy/run-compose.sh"
+check "enroll: group-writable deploy script refused" bash -c "! en >/dev/null 2>&1"
+chmod g-w "$T/tree/deploy/run-compose.sh"
+mkdir -p "$T/tree/apps/server/src"
+: >"$T/tree/apps/server/src/x.ts"
+chmod 0666 "$T/tree/apps/server/src/x.ts"
+check "enroll: world-writable file anywhere in the tree refused" bash -c "! en >/dev/null 2>&1"
+rm "$T/tree/apps/server/src/x.ts"
+check "enroll: clean tree accepted again" bash -c "en >/dev/null 2>&1"
+
+# directories it did not create: checked, never chmod'ed
+mkdir -m 0775 "$T/gw"
+check "enroll: --cred in a group-writable dir refused" bash -c "! en --cred '$T/gw/sb.cred' >/dev/null 2>&1"
+check "enroll: ... and that dir's mode left alone" test "$(stat -c %a "$T/gw")" = 775
+mkdir -m 0755 "$T/okdir"
+check "enroll: --cred in an existing root-owned 0755 dir accepted" bash -c "en --cred '$T/okdir/sb.cred' >/dev/null 2>&1"
+check "enroll: ... and that dir's mode left alone (no chmod 0700)" test "$(stat -c %a "$T/okdir")" = 755
 
 # ---------------------------------------------------------------- export-recovery-kit.sh
 if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
