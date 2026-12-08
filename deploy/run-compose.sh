@@ -68,40 +68,31 @@ sb_env_load "$CRED" || { echo "error: sovereignbunker.env was refused (see above
 sb_env_require POSTGRES_PASSWORD JWT_SECRET JWT_REFRESH_SECRET ENCRYPTION_KEY \
   || { echo "error: sovereignbunker.env lacks required secrets" >&2; exit 1; }
 
-sb_path_safe "$RUNTIME_DIRECTORY" private || { echo "error: refusing to use RUNTIME_DIRECTORY" >&2; exit 1; }
-SECRETS_DIR="$RUNTIME_DIRECTORY/secrets"
-sb_secret_dir_prepare "$SECRETS_DIR" || { echo "error: refusing to write secrets into $SECRETS_DIR" >&2; exit 1; }
-echo "writing secret files to $SECRETS_DIR:"
-sb_write_secret_files "$SECRETS_DIR"
-
-# Compose's environment: only non-secret keys from the credential, never a secret one (also drop
-# any that leaked in from the caller's environment).
-for k in "${SB_SECRET_KEYS[@]}"; do unset "$k"; done
-for k in "${SB_ENV_ORDER[@]}"; do
-  sb_is_secret_key "$k" && continue
-  case "$k" in
-    PATH | HOME | IFS | ENV | BASH_ENV | SHELLOPTS | BASHOPTS | LD_* | SB_SECRETS_DIR)
-      echo "warning: ignoring $k from sovereignbunker.env (not a stack setting)" >&2
-      continue
-      ;;
-  esac
-  export "$k=${SB_ENV[$k]}"
-done
-export SB_SECRETS_DIR="$SECRETS_DIR"
+# Read from the caller (the unit) before anything from the credential is applied; the credential's
+# keys only ever reach Compose's environment through `env` below, never this shell's variables.
+STATE_DIR="${SB_STATE_DIR:-/etc/sovereignbunker}"
+MARKER="$STATE_DIR/allow-new-database"
 
 # The project name is fixed here (-p), from COMPOSE_PROJECT_NAME in the env or the checkout's
 # directory name, and the database volume it implies must already exist: a moved or renamed
 # checkout would otherwise start on a NEW, EMPTY database, with first-account registration open.
-# Only enroll-tpm.sh's one-time marker (first install, no volume at enrollment) lets `up` create it.
+# Only enroll-tpm.sh's one-time marker, which names the project it was written for, lets `up`
+# create it; the marker is dropped as soon as that volume exists (whoever created it).
 PROJECT="$(sb_project_name "$SB_ROOT")"
 [ -n "$PROJECT" ] || { echo "error: could not derive a Compose project name" >&2; exit 1; }
-if [ "$CMD" = up ] && ! docker volume inspect "${PROJECT}_pgdata" >/dev/null 2>&1; then
-  MARKER="${SB_STATE_DIR:-/etc/sovereignbunker}/allow-new-database"
-  if [ -f "$MARKER" ]; then
+# `docker volume inspect` also fails when dockerd is down: never read that as "no volume".
+docker info >/dev/null 2>&1 || { echo "error: docker is not reachable (docker info failed)" >&2; exit 1; }
+if docker volume inspect "${PROJECT}_pgdata" >/dev/null 2>&1; then
+  rm -f -- "$MARKER"
+elif [ "$CMD" = up ]; then
+  marker_project=""
+  [ ! -f "$MARKER" ] || IFS= read -r marker_project <"$MARKER" || true
+  if [ -n "$marker_project" ] && [ "$marker_project" = "$PROJECT" ]; then
     echo "creating a NEW database volume ${PROJECT}_pgdata (first start after enrollment)"
     rm -f -- "$MARKER"
   else
-    echo "error: database volume ${PROJECT}_pgdata does not exist, and no first-install marker ($MARKER)." >&2
+    echo "error: database volume ${PROJECT}_pgdata does not exist, and no first-install marker for project" >&2
+    echo "'$PROJECT' ($MARKER)." >&2
     echo "A moved or renamed checkout changes the Compose project name: set COMPOSE_PROJECT_NAME in the" >&2
     echo "env to the old one (docker volume ls | grep _pgdata) and re-enroll. A real new install: re-run" >&2
     echo "deploy/enroll-tpm.sh, which allows one new database." >&2
@@ -109,6 +100,29 @@ if [ "$CMD" = up ] && ! docker volume inspect "${PROJECT}_pgdata" >/dev/null 2>&
   fi
 fi
 
-exec docker compose --env-file /dev/null -p "$PROJECT" \
+sb_path_safe "$RUNTIME_DIRECTORY" private || { echo "error: refusing to use RUNTIME_DIRECTORY" >&2; exit 1; }
+SECRETS_DIR="$RUNTIME_DIRECTORY/secrets"
+sb_secret_dir_prepare "$SECRETS_DIR" || { echo "error: refusing to write secrets into $SECRETS_DIR" >&2; exit 1; }
+echo "writing secret files to $SECRETS_DIR:"
+sb_write_secret_files "$SECRETS_DIR"
+
+# Compose's environment: only non-secret keys from the credential, never a secret one (also drop
+# any that leaked in from the caller's environment). They are passed through `env`, so a key in the
+# credential cannot overwrite one of this script's own variables (SB_ROOT, PROJECT, ...).
+for k in "${SB_SECRET_KEYS[@]}"; do unset "$k"; done
+STACK_ENV=()
+for k in "${SB_ENV_ORDER[@]}"; do
+  sb_is_secret_key "$k" && continue
+  case "$k" in
+    PATH | HOME | IFS | ENV | BASH_ENV | SHELLOPTS | BASHOPTS | LD_* | SB_SECRETS_DIR | SB_STATE_DIR | SB_TEST_OWNER_UID)
+      echo "warning: ignoring $k from sovereignbunker.env (not a stack setting)" >&2
+      continue
+      ;;
+  esac
+  STACK_ENV+=("$k=${SB_ENV[$k]}")
+done
+STACK_ENV+=("SB_SECRETS_DIR=$SECRETS_DIR")
+
+exec env "${STACK_ENV[@]}" docker compose --env-file /dev/null -p "$PROJECT" \
   -f "$SB_ROOT/docker-compose.yml" -f "$SB_ROOT/deploy/compose.systemd.yml" \
   "${COMPOSE_ARGS[@]}"

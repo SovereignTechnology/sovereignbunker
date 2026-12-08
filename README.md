@@ -224,6 +224,13 @@ moved over intact. The Compose project name comes from the checkout's directory 
 renamed checkout starts on a new, empty database volume (run it from the same directory, or set
 `COMPOSE_PROJECT_NAME`). The TPM unit refuses to start in that case.
 
+**Release note: stricter env parsing.** `deploy/make-secrets.sh`, `deploy/enroll-tpm.sh` and the
+TPM unit read env files with one parser that follows Compose's dotenv rules and refuses what
+Compose would read differently. New in this release: a TAB in an unquoted value, and text right
+after a closing quote (`K='a'#x`), are refused. A credential enrolled earlier that holds either now
+stops the unit at start (`sovereignbunker.env was refused`, with the file line and key name in the
+journal). Quote the value (or use spaces), then re-enroll.
+
 **Production deployment checklist:**
 
 - [ ] Secrets created as files with `sudo deploy/make-secrets.sh` (strong random values; the server refuses the dev placeholders when `NODE_ENV=production`), or unsealed from the TPM at service start — `deploy/enroll-tpm.sh` + `docs/TPM-DEPLOY.md` (recommended for dedicated hosts). Never as environment values.

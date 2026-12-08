@@ -309,3 +309,10 @@ sb_project_name() {
   while [[ "$p" == [-_]* ]]; do p="${p:1}"; done
   printf '%s' "$p"
 }
+
+# sb_pgdata_volumes: every Compose database volume on this host, one "NAME<TAB>PROJECT" line each
+# (Compose labels the volumes it creates with the volume key and the project name).
+sb_pgdata_volumes() {
+  docker volume ls --filter label=com.docker.compose.volume=pgdata \
+    --format '{{.Name}}{{"\t"}}{{.Label "com.docker.compose.project"}}'
+}

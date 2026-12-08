@@ -20,8 +20,11 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/sb-smoke.XXXXXX")"
 export CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run" SB_STATE_DIR="$T/state"
 mkdir -p "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY" "$SB_STATE_DIR"
 chmod 0700 "$T" "$CREDENTIALS_DIRECTORY" "$RUNTIME_DIRECTORY" "$SB_STATE_DIR"
-# What enroll-tpm.sh leaves on a first install (no database volume yet): run-compose.sh may create one.
-: >"$SB_STATE_DIR/allow-new-database"
+# What enroll-tpm.sh leaves on a first install (no database volume yet): run-compose.sh may create
+# one, for the project named in the marker (the env generated below sets no COMPOSE_PROJECT_NAME).
+# shellcheck source=deploy/lib-env.sh
+. deploy/lib-env.sh
+sb_project_name "$ROOT" >"$SB_STATE_DIR/allow-new-database"
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   bash deploy/run-compose.sh down -v >/dev/null 2>&1 || true

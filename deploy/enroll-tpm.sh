@@ -21,7 +21,10 @@
 #   6. Only then replaces /etc/sovereignbunker/sovereignbunker.env.cred, keeping the old one as
 #      <cred>.prev (0600); on any failure the old credential stays in place untouched
 #   7. Records whether the database volume already exists: if not (first install), the unit may
-#      create a new, empty one once; otherwise it refuses to start without it
+#      create a new, empty one once (a marker naming the project); otherwise it refuses to start
+#      without it. Decided before anything is written: needs a reachable Docker, and refuses to
+#      allow a new database while another SovereignBunker database volume exists (a moved or
+#      renamed checkout) unless --new-database
 #   8. Installs/refreshes the sovereignbunker.service unit and daemon-reloads
 #
 # What this deliberately does NOT do:
@@ -43,6 +46,8 @@
 #                         POSTGRES_PASSWORD (a deliberate rotation; see docs/KEY-MANAGEMENT.md)
 #   --replace-unreadable  replace an existing .cred that cannot be decrypted any more (TPM reset);
 #                         its keys cannot be compared, so the env must come from your kit
+#   --new-database        allow a NEW, EMPTY database although other database volumes
+#                         (label com.docker.compose.volume=pgdata) exist on this host
 #   --cred PATH           credential path (default /etc/sovereignbunker/sovereignbunker.env.cred;
 #                         the unit file names this path, change both together)
 #   --no-unit             do not install/enable the unit (re-seal only)
@@ -63,6 +68,7 @@ ASSUME_YES=0
 INSTALL_UNIT=1
 ALLOW_KEY_CHANGE=0
 REPLACE_UNREADABLE=0
+NEW_DATABASE=0
 
 # shellcheck source=deploy/lib-env.sh
 . "$SCRIPT_DIR/lib-env.sh"
@@ -77,6 +83,7 @@ while [ $# -gt 0 ]; do
     --yes)      ASSUME_YES=1; shift;;
     --allow-key-change)   ALLOW_KEY_CHANGE=1; shift;;
     --replace-unreadable) REPLACE_UNREADABLE=1; shift;;
+    --new-database)       NEW_DATABASE=1; shift;;
     -h|--help)  sed -n '2,52p' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
@@ -167,6 +174,26 @@ if [ -s "$SECDIR/encryption_key" ]; then
   echo "checked: the env holds the same keys as $SECDIR"
 fi
 
+# 4. Database volume, decided before anything is written. "docker volume inspect" also fails when
+#    dockerd is down, so Docker must answer first; and a missing volume is a NEW database only if no
+#    other SovereignBunker database volume exists (a moved or renamed checkout changes the project).
+docker info >/dev/null 2>&1 || die "docker is not reachable (docker info failed): cannot tell whether the database volume exists"
+PROJECT="$(sb_project_name "$SB_ROOT")"
+[ -n "$PROJECT" ] || die "could not derive a Compose project name"
+if docker volume inspect "${PROJECT}_pgdata" >/dev/null 2>&1; then
+  NEW_DB=0
+else
+  NEW_DB=1
+  others="$(sb_pgdata_volumes)" || die "could not list docker volumes"
+  if [ -n "$others" ]; then
+    echo "no volume ${PROJECT}_pgdata, but these database volumes exist (name, and the COMPOSE_PROJECT_NAME that selects it):" >&2
+    while IFS=$'\t' read -r vname vproj; do echo "  $vname   COMPOSE_PROJECT_NAME=${vproj:-?}" >&2; done <<<"$others"
+    [ "$NEW_DATABASE" -eq 1 ] \
+      || die "set COMPOSE_PROJECT_NAME in the env to the project holding your data and re-run; pass --new-database only for a NEW, EMPTY database next to them"
+    echo "warning: --new-database: the unit may create a new, empty ${PROJECT}_pgdata" >&2
+  fi
+fi
+
 if [ -f "$OUT" ] && [ "$ASSUME_YES" -ne 1 ]; then
   read -r -p "$OUT exists — replace it (only after the new seal verifies)? Type 'yes': " ANSWER
   [ "$ANSWER" = "yes" ] || die "aborted"
@@ -216,13 +243,14 @@ echo "verified: credential decrypts back to the exact source file; installed $OU
 
 # 7. Database volume: the unit refuses to start on a missing one unless this marker says a new,
 #    empty database is expected (first install). A moved checkout changes the project name.
-PROJECT="$(sb_project_name "$SB_ROOT")"
+#    The marker names the project it was written for; run-compose.sh honours it for that project only.
 MARKER="$STATE_DIR/allow-new-database"
-if docker volume inspect "${PROJECT}_pgdata" >/dev/null 2>&1; then
+if [ "$NEW_DB" -eq 0 ]; then
   rm -f -- "$MARKER"
   echo "database volume ${PROJECT}_pgdata exists: the unit will use it, and refuses to start without it"
 else
-  (umask 077 && : >"$MARKER")
+  rm -f -- "$MARKER"
+  (umask 077 && printf '%s\n' "$PROJECT" >"$MARKER")
   echo "no database volume ${PROJECT}_pgdata yet: the unit may create a NEW, EMPTY one at its next start."
   echo "  If you expected existing data, stop here: set COMPOSE_PROJECT_NAME in the env to the old"
   echo "  project name (docker volume ls | grep _pgdata), remove $MARKER and re-run this script."

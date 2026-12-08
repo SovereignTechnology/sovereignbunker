@@ -32,7 +32,8 @@ export BACKUP_AGE_RECIPIENT="age1..."        # or BACKUP_AGE_RECIPIENT_FILE=/etc
 BACKUP_KEEP=30 ./scripts/backup-db.sh         # keep 30 newest (default 14; 0 = keep all)
 ```
 
-Against the compose stack (default): `docker compose exec -T db pg_dump ...`.
+Against the compose stack (default): `docker compose -p <project> exec -T db pg_dump ...`, where the
+project is the checkout's directory name, or `COMPOSE_PROJECT_NAME` if you set one.
 Against any other Postgres: `DATABASE_URL=postgresql://user:pass@host:5432/bunker46 ./scripts/backup-db.sh`.
 
 Schedule with a systemd timer or cron on the Docker host, e.g. daily 03:30:

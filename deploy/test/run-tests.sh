@@ -246,12 +246,17 @@ check "make-secrets --to-env: refuses to overwrite" bash -c "! bash '$MS' --dir 
 check "make-secrets --to-env: refuses an unsafe dir" bash -c "! bash '$MS' --dir '$T/linkdir' --to-env '$T/to2.env' >/dev/null 2>&1 && test ! -e '$T/to2.env'"
 
 # ---- run-compose with a stub docker: records compose args and the NAMES in its environment;
-#      `docker volume inspect` exits STUB_VOLUME_RC (0 = the volume exists)
+#      `docker info` exits STUB_INFO_RC (0 = dockerd answers), `docker volume inspect` exits
+#      STUB_VOLUME_RC (0 = the volume exists), `docker volume ls` prints STUB_VOLUMES
 mkdir -p "$T/bin" "$T/creds" "$T/rstate"
 mkdir -m 0700 "$T/run"
 cat >"$T/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-[ "${1-} ${2-}" = "volume inspect" ] && exit "${STUB_VOLUME_RC:-0}"
+case "${1-} ${2-}" in
+  "info "*) exit "${STUB_INFO_RC:-0}" ;;
+  "volume inspect") exit "${STUB_VOLUME_RC:-0}" ;;
+  "volume ls") [ -z "${STUB_VOLUMES-}" ] || printf '%s\n' "$STUB_VOLUMES"; exit 0 ;;
+esac
 printf '%s\n' "$@" >"$STUB_LOG.args"
 env | cut -d= -f1 | sort >"$STUB_LOG.envnames"
 printf '%s' "${WEBAUTHN_RP_NAME-}" >"$STUB_LOG.rpname"
@@ -280,9 +285,27 @@ check "run-compose: unit mode is foreground --abort-on-container-exit" \
 rm -f "$T/stub.args"
 check "run-compose: missing database volume, no marker: refused before compose" \
   bash -c "! STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test ! -e '$T/stub.args'"
-: >"$T/rstate/allow-new-database"
-check "run-compose: missing volume with the first-install marker: proceeds" bash -c "STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test -e '$T/stub.args'"
+echo other_proj >"$T/rstate/allow-new-database"
+check "run-compose: missing volume, marker for ANOTHER project: refused" \
+  bash -c "! STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test ! -e '$T/stub.args'"
+echo smoke_proj >"$T/rstate/allow-new-database"
+check "run-compose: docker unreachable: refused, marker kept" \
+  bash -c "! STUB_INFO_RC=1 STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test ! -e '$T/stub.args' && test -e '$T/rstate/allow-new-database'"
+check "run-compose: missing volume with this project's marker: proceeds" bash -c "STUB_VOLUME_RC=1 rc up -d >/dev/null 2>&1 && test -e '$T/stub.args'"
 check "run-compose: ... and the marker is used up" test ! -e "$T/rstate/allow-new-database"
+echo smoke_proj >"$T/rstate/allow-new-database"
+check "run-compose: volume exists (made by someone else): stale marker removed, on any command" \
+  bash -c "rc ps >/dev/null 2>&1 && test ! -e '$T/rstate/allow-new-database'"
+cp "$T/creds/sovereignbunker.env" "$T/creds.keep"
+printf '%s\n' "SB_STATE_DIR=$T/evil" 'SB_ROOT=/nonexistent' 'PROJECT=evil' >>"$T/creds/sovereignbunker.env"
+mkdir -m 0700 "$T/evil"
+echo evil >"$T/evil/allow-new-database"
+rc up -d >"$T/rc3.out" 2>&1
+check "run-compose: SB_STATE_DIR in the credential is ignored, with a warning" \
+  bash -c "grep -q 'ignoring SB_STATE_DIR' '$T/rc3.out' && test -e '$T/evil/allow-new-database'"
+check "run-compose: credential keys cannot overwrite the script's own variables" \
+  test "$(tr '\n' ' ' <"$T/stub.args")" = "compose --env-file /dev/null -p smoke_proj -f $ROOT/docker-compose.yml -f $ROOT/deploy/compose.systemd.yml up -d "
+mv "$T/creds.keep" "$T/creds/sovereignbunker.env"
 check "run-compose: rejects extra args" bash -c "! env CREDENTIALS_DIRECTORY='$T/creds' RUNTIME_DIRECTORY='$T/run' bash '$ROOT/deploy/run-compose.sh' up --build >/dev/null 2>&1"
 chmod 0755 "$T/run"
 check "run-compose: refuses a RUNTIME_DIRECTORY open to others" bash -c "! rc up -d >/dev/null 2>&1"
@@ -330,12 +353,28 @@ export -f en
 if STUB_VOLUME_RC=1 en >"$T/en.out" 2>&1; then ok "enroll: seals and verifies"; else nok "enroll: seals and verifies"; cat "$T/en.out"; fi
 check "enroll: new credential dir 0700, credential 0600" test "$(stat -c %a "$T/etc")|$(stat -c %a "$T/etc/sb.cred")" = "700|600"
 check "enroll: default passes --tpm2-pcrs= (empty) explicitly" grep -qx -- '--tpm2-pcrs=' "$T/creds.log"
-check "enroll: no database volume -> first-install marker written" test -e "$T/state/allow-new-database"
+check "enroll: no database volume -> first-install marker names the project" \
+  test "$(cat "$T/state/allow-new-database" 2>/dev/null)" = "$(basename "$T/tree" | tr -cd 'a-z0-9_-')"
 : >"$T/creds.log"
 en --pcrs 0,7 >"$T/en2.out" 2>&1
 check "enroll: --pcrs 0,7 becomes --tpm2-pcrs=0+7" grep -qx -- '--tpm2-pcrs=0+7' "$T/creds.log"
 check "enroll: re-enroll keeps the old credential as .prev (0600)" test "$(stat -c %a "$T/etc/sb.cred.prev" 2>/dev/null)" = 600
 check "enroll: database volume exists -> marker removed" test ! -e "$T/state/allow-new-database"
+# the database-volume decision is taken before anything is written
+OLDVOL="$(printf 'oldname_pgdata\toldname')"
+export OLDVOL
+sum_before="$(cred_sum)"
+STUB_INFO_RC=1 STUB_VOLUME_RC=1 en >"$T/di.out" 2>&1 && di_rc=0 || di_rc=$?
+check "enroll: docker unreachable: refused" bash -c "test '$di_rc' -ne 0 && grep -q 'docker is not reachable' '$T/di.out'"
+check "enroll: ... credential unchanged, no marker" bash -c "test \"\$(sha256sum <'$T/etc/sb.cred')\" = '$sum_before' && test ! -e '$T/state/allow-new-database'"
+STUB_VOLUME_RC=1 STUB_VOLUMES="$OLDVOL" en >"$T/nd.out" 2>&1 && nd_rc=0 || nd_rc=$?
+check "enroll: no project volume while another database volume exists: refused" test "$nd_rc" -ne 0
+check "enroll: ... credential unchanged, no marker" bash -c "test \"\$(sha256sum <'$T/etc/sb.cred')\" = '$sum_before' && test ! -e '$T/state/allow-new-database'"
+check "enroll: ... lists the volume and the COMPOSE_PROJECT_NAME that selects it" grep -q 'oldname_pgdata   COMPOSE_PROJECT_NAME=oldname' "$T/nd.out"
+check "enroll: --new-database allows it (marker names the project)" \
+  bash -c "STUB_VOLUME_RC=1 STUB_VOLUMES=\"\$OLDVOL\" en --new-database >/dev/null 2>&1 && test \"\$(cat '$T/state/allow-new-database')\" = tree"
+en >/dev/null 2>&1
+check "enroll: volume exists again -> marker removed" test ! -e "$T/state/allow-new-database"
 check "enroll: bad --pcrs refused" bash -c "! env PATH='$T/sbin:$PATH' STUB_LOG=/dev/null SB_ENROLL_TEST_NO_TPM=1 SB_STATE_DIR='$T/state' bash '$EN' --env-file '$T/enroll.env' --cred '$T/etc/x.cred' --no-unit --yes --pcrs '0;7' >/dev/null 2>&1"
 sum_before="$(cred_sum)"
 check "enroll: verification failure exits non-zero" bash -c "! STUB_CORRUPT=1 en --pcrs 7 >/dev/null 2>&1"

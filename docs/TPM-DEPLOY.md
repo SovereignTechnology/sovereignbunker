@@ -118,9 +118,15 @@ because the stack looks healthy; shred them after the enroll script has compared
 else the checkout's directory name) and refuses to start when that project's `<project>_pgdata`
 volume does not exist: a moved or renamed checkout would otherwise start on a new, empty database
 with first-account registration open. Only on a first install (no volume when you enroll) does the
-script leave a one-time marker, `/etc/sovereignbunker/allow-new-database`, that lets the next start
-create it. If the checkout moved, set `COMPOSE_PROJECT_NAME` to the old project name
-(`docker volume ls | grep _pgdata`) in the env and re-enroll.
+script leave a one-time marker, `/etc/sovereignbunker/allow-new-database`, naming the project it
+may create the volume for; the marker is removed as soon as that volume exists. The script decides
+this only when Docker answers (`docker info`), and it refuses to leave the marker while any other
+database volume exists (label `com.docker.compose.volume=pgdata`): it lists those volumes with the
+`COMPOSE_PROJECT_NAME` that selects each. Set that name in the env and re-enroll; pass
+`--new-database` only for a deliberately new, empty database next to them.
+
+Run manual `docker compose` commands against the unit's stack with the same project:
+`-p sovereignbunker` for a checkout at `/opt/sovereignbunker`, or your `COMPOSE_PROJECT_NAME`.
 
 ## Cut over
 
@@ -129,6 +135,9 @@ config, which holds the old secrets as environment values if they came from an o
 `docker-compose.yml`. Plain `down` keeps the database volume; never add `-v` here. The build cache
 goes too: older images were built with `COPY . .` and no `.dockerignore`, so a cached layer can
 hold a plaintext `.env`.
+
+This plain `down` runs without `-p` on purpose: it must hit the project the OLD stack was started
+under, which plain Compose derives from the directory you started it from (run it there).
 
 ```sh
 cd /opt/sovereignbunker
@@ -262,15 +271,16 @@ sudoedit /run/sb-recover/sovereignbunker.env   # add CORS_ORIGINS, WEBAUTHN_*, P
 #    the container's local socket (trusted there). The password is read from the mounted file
 #    inside the container: never on a command line, never in shell history.
 sudo deploy/make-secrets.sh --dir /run/sb-recover/secrets --from-env /run/sb-recover/sovereignbunker.env
-sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+P=sovereignbunker   # the unit's project: COMPOSE_PROJECT_NAME from the env, else the checkout's directory name
+sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null -p "$P" \
   -f docker-compose.yml -f deploy/compose.systemd.yml up -d db
-sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null -p "$P" \
   -f docker-compose.yml -f deploy/compose.systemd.yml exec -T db sh -s <<'SH'
 pw="$(cat /run/secrets/db_password)"
 case "$pw" in *"'"* | '') echo "unexpected password file" >&2; exit 1 ;; esac
 printf "ALTER ROLE bunker46 PASSWORD '%s';\n" "$pw" | psql -v ON_ERROR_STOP=1 -U bunker46 -d bunker46
 SH
-sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null -p "$P" \
   -f docker-compose.yml -f deploy/compose.systemd.yml down
 sudo shred -u /run/sb-recover/secrets/*
 
@@ -288,7 +298,7 @@ new password at initialisation, so skip the `ALTER ROLE`), and restore the lates
 
 ```sh
 age -d -i /path/to/backup-age-key.txt /path/to/bunker46-<ts>.sql.age \
-  | sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+  | sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null -p "$P" \
       -f docker-compose.yml -f deploy/compose.systemd.yml exec -T db psql -v ON_ERROR_STOP=1 -U bunker46 -d bunker46
 ```
 
@@ -310,8 +320,10 @@ scenario the whole design exists to make impossible — hence the mandatory offl
 
 ## Backups under the unit
 
-`scripts/backup-db.sh` runs `docker compose exec -T db pg_dump ...` and needs no secret in its
-environment (the dump runs over the container's local socket). Schedule it as in `docs/BACKUP.md`.
+`scripts/backup-db.sh` runs `docker compose -p <project> exec -T db pg_dump ...` and needs no
+secret in its environment (the dump runs over the container's local socket). The project is the
+checkout's directory name; if the unit's env sets `COMPOSE_PROJECT_NAME`, set the same in the
+backup job's environment. Schedule it as in `docs/BACKUP.md`.
 
 ## Rotating the credential
 
