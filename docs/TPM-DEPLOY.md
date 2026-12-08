@@ -38,13 +38,15 @@ Sealing protects **at-rest** secrets only.
 - Repo checked out at `/opt/sovereignbunker` (or edit the paths in `deploy/*.service`)
 - A plaintext `/opt/sovereignbunker/.env` with all production values (create from
   `.env.example`); you will destroy or offline this file during enrollment
-- An **offline copy of the .env** (password manager / encrypted USB). If the host dies AND you
-  have no offline copy, the secrets are gone forever.
+- An **offline recovery kit** (see below) exported and stored BEFORE enrollment. If the host
+  dies AND you have no offline copy of the AES keys, the secrets are gone forever — and every
+  stored nsec/TOTP ciphertext with them.
 
 ## Enroll
 
 ```sh
 cd /opt/sovereignbunker
+# 0. export the recovery kit FIRST (see "Offline recovery kit" below), then:
 sudo deploy/enroll-tpm.sh                  # interactive; prompts before overwriting an existing .cred
 # options: --env-file PATH   --shred   --pcrs 0,7   --yes
 ```
@@ -94,15 +96,78 @@ Threat model: offline disk theft — defended either way.
   service fails closed at next boot until you re-enroll from the offline `.env`. Practice the
   re-enrollment before enabling this in production.
 
-## Failure modes and recovery
+## Offline recovery kit
 
-| Failure                                                    | Symptom                                    | Recovery                                                                                      |
-| ---------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `.env`/`.cred` lost, TPM intact                            | service fails at start, nothing else works | restore offline `.env` copy → `sudo deploy/enroll-tpm.sh` → `systemctl start sovereignbunker` |
-| Mainboard/TPM replaced                                     | `systemd-creds` unseal error in journal    | same as above (new TPM ⇒ old seal is void)                                                    |
-| Firmware update (PCR mode)                                 | same                                       | re-enroll from offline copy                                                                   |
-| `/var/lib/systemd/credential.secret` wiped (host key loss) | same                                       | same as above                                                                                 |
-| Accidental `systemctl stop`                                | stack down                                 | `systemctl start sovereignbunker` — the seal is unaffected                                    |
+The only irreplaceable material in this design is the AES key set (`ENCRYPTION_KEY` plus the
+optional `NSEC_ENCRYPTION_KEY` / `TOTP_ENCRYPTION_KEY`). Everything else is re-derivable:
+JWT/refresh secrets can be re-rolled (users re-login once), `POSTGRES_PASSWORD` is resettable via
+local trust-auth on the pgdata volume, sessions die silently (by design).
+
+`deploy/export-recovery-kit.sh` extracts exactly those AES keys and age-encrypts them to one or
+more recipients:
+
+```sh
+# one recipient (you, in your password manager's age key) ...
+deploy/export-recovery-kit.sh --env-file /opt/sovereignbunker/.env --out . --recipient age1YOUR-RECIPIENT-HERE...
+# ...or two independent custodians (any ONE can recover; each file copy is safe to hold separately):
+deploy/export-recovery-kit.sh --out . --recipient age1alice... --recipient age1bob...
+```
+
+Output: `sovereignbunker-recovery-<UTC>.age` containing only the unrecoverable keys.
+Verify before trusting it (with EACH recipient private key):
+
+```sh
+age -d -i /path/to/recipient-key.txt sovereignbunker-recovery-<UTC>.age
+```
+
+Then store: (a) one copy of the `.age` next to each recipient's private key — password manager
+secure note, encrypted USB in a drawer, offline laptop; or (b) split custody with `ssss` if you
+prefer threshold shares (`ssss-split -t 2 -n 3` of the kit file, one share per custodian).
+The kit contains NO passwords and NO npubs — it is useless without your own private key.
+Re-export it whenever ENCRYPTION_KEY/purpose keys rotate.
+
+Also keep a full offline copy of the plaintext `.env` itself if you want the absolute simplest
+recovery (one-file restore, no cryptography at recovery time). The kit is the minimal-footprint
+version of the same insurance.
+
+## Recovery runbook: TPM reset / host loss
+
+Scenario A — TPM reset/replaced, disk intact (most common):
+
+```sh
+# on the same or a replacement host, with the repo checked out and .env restored from the kit/password manager:
+cd /opt/sovereignbunker
+sudo deploy/enroll-tpm.sh --shred     # re-enroll against the (new) TPM; byte-verified seal
+sudo systemctl start sovereignbunker
+# unauthenticated probe — 401 means the API is up (route exists behind auth):
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/bunker/status)" = 401 && echo API-UP
+```
+
+Postgres never left the pgdata volume — no data migration, no re-keying, zero row loss.
+
+Scenario B — disk lost/rebuilt, TPM irrelevant:
+
+```sh
+# restore the age-encrypted dump into a fresh postgres, then re-enroll the AES keys:
+age -d -i /path/to/backup-age-key.txt /path/to/bunker46-<ts>.sql.age \
+  | psql -v ON_ERROR_STOP=1 "$NEW_DATABASE_URL"
+sudo deploy/enroll-tpm.sh --shred
+sudo systemctl start sovereignbunker
+```
+
+Scenario C — TPM reset AND offline AES keys lost: **unrecoverable.** Every stored nsec/TOTP
+ciphertext is permanently unreadable. Backups do not help (same ciphertexts). This is the one
+scenario the whole design exists to make impossible — hence the mandatory offline kit above.
+
+| Failure                                                    | Symptom                                    | Recovery                                                               |
+| ---------------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------- |
+| `.env`/`.cred` lost, TPM intact                            | service fails at start, nothing else works | offline kit → `enroll-tpm.sh --shred` → `systemctl start` (Scenario A) |
+| TPM reset/cleared/replaced (disk intact)                   | `systemd-creds` unseal error in journal    | Scenario A                                                             |
+| Firmware update with `--pcrs` in use                       | same                                       | Scenario A (re-enroll after firmware update)                           |
+| `/var/lib/systemd/credential.secret` wiped (host key loss) | same                                       | Scenario A                                                             |
+| Disk lost + kit available                                  | fresh host                                 | Scenario B (offline kit + backup age key + latest dump)                |
+| Disk lost + kit lost                                       | fresh host, bricked data                   | none — restore from users' own nsec re-imports                         |
+| Accidental `systemctl stop`                                | stack down                                 | `systemctl start sovereignbunker` — the seal is unaffected             |
 
 ## Rotating the credential
 
