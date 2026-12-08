@@ -57,13 +57,21 @@ if ! command -v age >/dev/null 2>&1; then
   exit 2
 fi
 
+umask 077
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="$BACKUP_DIR/bunker46-${STAMP}.sql.age"
+TMP_OUT="$(mktemp "${TMPDIR:-/tmp}/bunker46-backup.XXXXXX.age")"
+trap 'rm -f "$TMP_OUT"' EXIT
 
 echo "dumping database -> $OUT" >&2
 DUMP_CMD=()
-if [ -n "${DATABASE_URL:-}" ] && command -v pg_dump >/dev/null 2>&1; then
+if [ -n "${DATABASE_URL:-}" ]; then
+  # An explicit URL means the operator asked for THIS database — never silently fall back.
+  if ! command -v pg_dump >/dev/null 2>&1; then
+    echo "error: DATABASE_URL is set but pg_dump is not installed (install postgresql-client)" >&2
+    exit 2
+  fi
   DUMP_CMD=(pg_dump --no-owner --no-privileges --format=plain "$DATABASE_URL")
 elif [ -n "${DB_CONTAINER:-}" ]; then
   # Direct exec into a running container (podman or docker); use when the host has no pg_dump.
@@ -79,19 +87,31 @@ else
   echo "error: no way to reach Postgres — set DATABASE_URL (host has pg_dump), DB_CONTAINER (container name), or run via docker compose" >&2
   exit 2
 fi
-"${DUMP_CMD[@]}" | age -r "$RECIPIENT" -o "$OUT"
-
-if [ ! -s "$OUT" ]; then
-  echo "error: backup file is empty — aborting, leaving it for inspection" >&2
+if ! "${DUMP_CMD[@]}" | age -r "$RECIPIENT" -o "$TMP_OUT"; then
+  echo "error: dump/encrypt failed — no backup written (leftover temp removed)" >&2
   exit 1
 fi
+if [ ! -s "$TMP_OUT" ]; then
+  echo "error: backup file is empty — aborting" >&2
+  exit 1
+fi
+mv -- "$TMP_OUT" "$OUT"
+trap - EXIT
 echo "wrote $(du -h "$OUT" | cut -f1)  $OUT" >&2
 
-# Retention: keep the newest KEEP files, delete the rest.
+# Retention: keep the newest KEEP files, delete the rest. KEEP must be a non-negative
+# base-10 integer; 00/00-padded values are normalized ("00" == 0 == keep forever).
+case "$KEEP" in
+  ''|*[!0-9]*)
+    echo "error: BACKUP_KEEP/--keep must be a non-negative integer (got '$KEEP')" >&2
+    exit 2
+    ;;
+esac
+KEEP=$((10#$KEEP))
 if [ "$KEEP" != "0" ]; then
   # shellcheck disable=SC2012
   ls -1t "$BACKUP_DIR"/bunker46-*.sql.age 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
     rm -- "$old"
     echo "pruned $old" >&2
-  done
+  done || true
 fi

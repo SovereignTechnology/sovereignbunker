@@ -10,7 +10,9 @@ Status: design proposal (2026-12-08), not yet implemented. Prereq reading: `SOVE
   used directly; anything else is scrypt-stretched.
 - `NSEC_ENCRYPTION_KEY` / `TOTP_ENCRYPTION_KEY` (optional) — v3 ciphertexts, domain-separated
   scrypt salts. nsecs and TOTP secrets re-encrypt opportunistically (startup / on verify).
-- Refresh tokens: HMAC-SHA256 under the main key (purpose-separated by message prefix).
+- Refresh tokens: HMAC-SHA256 keyed by `REFRESH_TOKEN_SECRET` = `JWT_REFRESH_SECRET` if set, else
+  `JWT_SECRET` (see `auth.module.ts`). Rotating the refresh secret invalidates every live session
+  (clients re-login); it does not touch stored nsecs/TOTP secrets.
 - The DB dump is age-encrypted at rest in backups (`docs/BACKUP.md`); the age private key is
   offline.
 - Weakness that remains: **every server-side key lives in one process environment**. Whoever reads
@@ -22,8 +24,13 @@ Status: design proposal (2026-12-08), not yet implemented. Prereq reading: `SOVE
 1. **Host read access** (attacker gets disk/memory/env of the host, or `docker inspect`) → wants
    the ability to mint new keys for existing data, or to re-encrypt stolen ciphertext.
 2. **Offline DB leak** (backup or dump without host access) → must require the keys; already true.
-3. **Single-key compromise** → must not cascade into every secret class (done for nsec/TOTP split;
-   main key still underpins pairing-secret HMACs, which is acceptable — they are not bearer tokens).
+3. **Single-key compromise** → must not cascade into every secret class. The nsec/TOTP split is
+   only effective when **both** `NSEC_ENCRYPTION_KEY` and `TOTP_ENCRYPTION_KEY` are set to
+   **distinct** values: either unset falls back to `ENCRYPTION_KEY` for that purpose, and reusing
+   one raw 32-byte value for two purposes gives no domain separation (raw keys bypass the
+   scrypt/domain-separated salts; only the passphrase-stretched path mixes the purpose in). Deploy
+   with distinct random keys (`openssl rand -base64 32` each), or the split is decorative. The main
+   key still underpins pairing-secret HMACs, which is acceptable — they are not bearer tokens.
 4. **Operator error** (key rotation performed wrongly → bricked data; key deleted → data loss).
 
 Non-goals: defending against a fully compromised host with live process access (env is readable
@@ -73,26 +80,35 @@ Keep `ENCRYPTION_KEY` semantics, but stop storing it plaintext:
    (`host+tpm2+<pcr-mask>`), emits `/etc/sovereignbunker/master.key` (0600, root).
 2. Container gets the key via a tmpfs mount + env file, never from disk-backed `.env`.
 3. Rotation runbook: generate new key → `REKEY=1` pass: decrypt with old, re-encrypt with new
-   (script mode of the server: one-shot `crypto:rekey` command that walks `nsec_keys`,
-   `users.totp_secret`, re-encrypts and rewrites in one transaction; HMAC secrets are
-   derivation-only, so they keep working if the wrapping key derivation is versioned — hence
-   the v3 salt already isolates purposes).
+   (script mode of the server: one-shot `crypto:rekey` command that walks `nsec_keys` and
+   `users.totp_secret`, re-encrypts and rewrites in one transaction). Pairing-secret HMACs are a
+   one-way derivation of the **old** main key, so they cannot be re-keyed without the client's
+   secret: implement a dual-key verify window — on each `connect`, verify against the new key
+   first, fall back to the old key, and on a fallback match, re-write the row as HMAC-new (same
+   upgrade pattern as the legacy-plaintext pairing secrets already in `connections.service.ts`).
+   Close the window after N days or 100% observed upgrades; then the old key authenticates
+   nothing and can be destroyed. (Without this step, rotating `ENCRYPTION_KEY` bricks every
+   pairing secret and every client must re-pair.)
 4. Envelope data keys (DEK per record, wrapped MEK) are deliberately **not** in this step; the
    purpose-split v3 already removed the blast radius from the common cases at 10% of the complexity.
 
-Decision needed before implementation:
+## Decision (2026-12-08, Cameron)
 
-1. TPM path (A/D) vs KMS (C) vs accept residual risk (B + host hardening only)?
-2. Reboot behavior: auto-unseal on boot (PCR policy, availability win) vs manual unseal (stronger,
-   needs runbook + monitoring)?
-3. Rotation cadence: on-demand only, or annual drill?
+1. **Path: D (TPM-sealed KEK, auto-unseal on boot).** No KMS dependency, no human in the boot path.
+2. **Auto-unseal** with a conservative policy: `host+tpm2` binding without PCR pinning by default
+   (survives firmware/kernel updates; an attacker must lift the TPM + the machine). Optional
+   stricter PCR policy documented for those who accept the update-brittleness.
+3. **Rotation cadence: on-demand + annual drill.** First rotation exercises the dual-key pairing-
+   HMAC window end to end.
+
+Implementation is tracked in PR #14's follow-ups: `docs/deploy/` units + `crypto:rekey` command.
 
 ## Interim hardening (already useful before any of the above)
 
 - `ENCRYPTION_KEY` moves out of `docker-compose.yml` into a root-only env file (`0600`,
   `systemd EnvironmentFile` or podman `--env-file`), never in the repo or image.
-- `history -c` hygiene + secret scanners (gitleaks) in CI — already present in repo; extend to
-  scan built images.
+- Secret scanning: gitleaks (or equivalent) in CI is **not yet wired** — proposed hardening, not
+  an existing control. Add `gitleaks detect` over the repo and the built image before claiming this.
 - Host: `NoNewPrivileges`, `PrivateTmp`, read-only rootfs for the app container, seccomp default,
   `/dev/tpm0` only if A/D chosen.
 - Backups: done (age, see `docs/BACKUP.md`); add restore drill to release checklist.
