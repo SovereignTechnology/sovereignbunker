@@ -331,15 +331,22 @@ async function handleChangePassword() {
           <!-- Enabled state -->
           <div v-else-if="totpEnabled" class="space-y-2">
             <Input
+              id="totp-disable-password"
               v-model="totpPassword"
               type="password"
               placeholder="Current password to disable TOTP"
               autocomplete="current-password"
+              aria-describedby="totp-disable-error"
             />
             <Button variant="destructive" :loading="totpLoading" @click="disableTotp">
               Disable TOTP
             </Button>
-            <p v-if="totpError" class="text-sm text-destructive">
+            <p
+              v-if="totpError"
+              id="totp-disable-error"
+              role="alert"
+              class="text-sm text-destructive"
+            >
               {{ totpError }}
             </p>
           </div>
