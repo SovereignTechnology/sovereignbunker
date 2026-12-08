@@ -56,6 +56,7 @@ describe('AuthService', () => {
         findMany: vi.fn().mockResolvedValue([]),
         delete: vi.fn().mockResolvedValue(undefined),
         deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     };
     usersService = {
@@ -207,13 +208,14 @@ describe('AuthService', () => {
         totpVerified: true,
         ipAddress: null,
         userAgent: null,
+        revokedAt: null,
         createdAt: new Date(),
         user: mockUser,
       });
       await expect(authService.refreshTokens('rt')).rejects.toThrow(UnauthorizedException);
     });
 
-    it('should return new tokens and delete old session', async () => {
+    it('should return new tokens and rotate the old session (reuse detection)', async () => {
       vi.mocked(prisma.session!.findUnique!).mockResolvedValue({
         id: 's1',
         userId: mockUser.id,
@@ -222,6 +224,7 @@ describe('AuthService', () => {
         totpVerified: true,
         ipAddress: null,
         userAgent: null,
+        revokedAt: null,
         createdAt: new Date(),
         user: mockUser,
       });
@@ -231,8 +234,54 @@ describe('AuthService', () => {
         where: { refreshTokenHash: hashRefreshToken('rt') },
         include: { user: true },
       });
-      expect(prisma.session?.delete).toHaveBeenCalledWith({ where: { id: 's1' } });
+      // The presented token is rotated out atomically (not deleted) so reuse can be detected.
+      expect(prisma.session?.updateMany).toHaveBeenCalledWith({
+        where: { id: 's1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
       expect(result.accessToken).toBe('access-token');
+    });
+
+    it('treats an already-revoked token as reuse: revokes every session of the user', async () => {
+      vi.mocked(prisma.session!.findUnique!).mockResolvedValue({
+        id: 's1',
+        userId: mockUser.id,
+        refreshTokenHash: hashRefreshToken('rt'),
+        expiresAt: new Date(Date.now() + 86400000),
+        totpVerified: true,
+        ipAddress: null,
+        userAgent: null,
+        revokedAt: new Date(Date.now() - 1000),
+        createdAt: new Date(),
+        user: mockUser,
+      } as never);
+      await expect(authService.refreshTokens('rt')).rejects.toThrow(/reuse detected/i);
+      expect(prisma.session?.updateMany).toHaveBeenCalledWith({
+        where: { userId: mockUser.id, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('treats a lost rotation race as reuse and revokes the family', async () => {
+      vi.mocked(prisma.session!.findUnique!).mockResolvedValue({
+        id: 's1',
+        userId: mockUser.id,
+        refreshTokenHash: hashRefreshToken('rt'),
+        expiresAt: new Date(Date.now() + 86400000),
+        totpVerified: true,
+        ipAddress: null,
+        userAgent: null,
+        revokedAt: null,
+        createdAt: new Date(),
+        user: mockUser,
+      } as never);
+      // The atomic claim loses the race to a concurrent refresh of the same token.
+      vi.mocked(prisma.session!.updateMany!).mockResolvedValueOnce({ count: 0 } as never);
+      await expect(authService.refreshTokens('rt')).rejects.toThrow(/reuse detected/i);
+      expect(prisma.session?.updateMany).toHaveBeenLastCalledWith({
+        where: { userId: mockUser.id, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
     });
   });
 
