@@ -178,7 +178,8 @@ open http://localhost:8080
 - [ ] `PUBLIC_BASE_URL` set to that same public origin (https) if any connection uses ask mode (otherwise ask mode is unavailable and such requests are refused at once)
 - [ ] `ALLOW_REGISTRATION` left disabled (default) unless you intend open sign-ups; the first account can still be created on first run
 - [ ] Postgres/Redis not published to the host (default) — reachable only over the internal Docker network
-- [ ] Database backups and a tested restore procedure in place
+- [ ] Encrypted database backups via `scripts/backup-db.sh` with a restore drill done (see `docs/BACKUP.md`); key custody plan for `ENCRYPTION_KEY` noted (see `docs/KEY-MANAGEMENT.md`)
+- [ ] `POSTGRES_PASSWORD` set (required by `docker-compose.yml`; the old `bunker46`/`bunker46` default is gone — existing volumes keep working if you set it to the current password)
 
 When running behind a reverse proxy (e.g. Caddy, Nginx), set `TRUST_PROXY=true` (or `1` / `yes`) in the server environment so that session IPs and throttling use the client IP from `X-Forwarded-For` / `X-Real-IP`. Only enable this when the app is only reachable through a trusted proxy. It defaults to `false` and `docker-compose.yml` does not set it, so behind a proxy without it **every caller shares the proxy's address and one rate-limit bucket**: one noisy client can then lock everyone else out of the login and other throttled routes. The server logs a warning at startup when `PUBLIC_BASE_URL` is set and `TRUST_PROXY` is not.
 

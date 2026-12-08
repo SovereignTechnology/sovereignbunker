@@ -19,3 +19,4 @@ blob-report/
 .playwright/
 */server-rs/*
 */nip44*
+/backups/
