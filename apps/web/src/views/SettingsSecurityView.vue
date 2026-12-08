@@ -339,6 +339,9 @@ async function handleChangePassword() {
             <Button variant="destructive" :loading="totpLoading" @click="disableTotp">
               Disable TOTP
             </Button>
+            <p v-if="totpError" class="text-sm text-destructive">
+              {{ totpError }}
+            </p>
           </div>
 
           <!-- Disabled state -->
