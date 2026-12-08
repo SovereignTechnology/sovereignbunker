@@ -23,6 +23,9 @@ ok() { PASS=$((PASS + 1)); echo "ok   - $1"; }
 nok() { FAIL=$((FAIL + 1)); echo "FAIL - $1"; }
 skip() { SKIP=$((SKIP + 1)); echo "skip - $1"; }
 check() { local name="$1"; shift; if "$@"; then ok "$name"; else nok "$name"; fi; }
+# rk [BYTES]: a fresh random hex value for a fixture key (no key literal lives in this file).
+rk() { openssl rand -hex "${1:-24}"; }
+command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 2; }
 
 # ---------------------------------------------------------------- lib-env.sh parser
 # shellcheck source=deploy/lib-env.sh
@@ -209,6 +212,7 @@ check "make-secrets: symlinked dir refused" bash -c "! bash '$MS' --dir '$T/link
 mkdir -m 0700 "$T/privdir"
 check "make-secrets: existing private dir accepted" bash -c "bash '$MS' --dir '$T/privdir' >/dev/null 2>&1"
 check "make-secrets: missing parent refused" bash -c "! bash '$MS' --dir '$T/no/such/dir' >/dev/null 2>&1"
+# World-writable and sticky fixtures sit directly in $T, which stays 0700: nobody else can reach them.
 mkdir -m 0777 "$T/ww"
 chmod 0777 "$T/ww"
 check "make-secrets: new dir under a world-writable ancestor refused, nothing created" \
@@ -229,20 +233,24 @@ check "make-secrets --write-env: mode 0600" test "$(stat -c %a "$T/gen.env")" = 
 check "make-secrets --write-env: parses with required keys" \
   bash -c ". '$ROOT/deploy/lib-env.sh'; sb_env_load '$T/gen.env' && sb_env_require POSTGRES_PASSWORD JWT_SECRET JWT_REFRESH_SECRET ENCRYPTION_KEY"
 check "make-secrets --write-env: refuses to overwrite" bash -c "! bash '$MS' --write-env '$T/gen.env' >/dev/null 2>&1"
-printf '%s\n' 'DATABASE_URL=postgresql://bunker46:bunker46@localhost:5432/bunker46' 'POSTGRES_PASSWORD=old+pw/1=' \
-  'JWT_SECRET=jwt-old-value-0123456789abcdef0123456789' 'JWT_REFRESH_SECRET=refresh-old-0123456789abcdef0123456789' \
-  '  export ENCRYPTION_KEY="enc old 0123456789abcdef0123456789"' 'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/old.env"
+OLD_PW_HEX="$(rk 8)"
+OLD_PW="${OLD_PW_HEX}+/1="     # needs URL escaping
+OLD_ENC="enc old $(rk)"        # spaces, as Compose allows them unquoted
+OLD_NSEC="$(rk)"
+printf '%s\n' 'DATABASE_URL=postgresql://bunker46:bunker46@localhost:5432/bunker46' "POSTGRES_PASSWORD=$OLD_PW" \
+  "JWT_SECRET=$(rk)" "JWT_REFRESH_SECRET=$(rk)" \
+  "  export ENCRYPTION_KEY=\"$OLD_ENC\"" 'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/old.env"
 bash "$MS" --dir "$T/s3" --from-env "$T/old.env" >/dev/null 2>&1
 check "make-secrets --from-env: values copied" \
-  test "$(cat "$T/s3/db_password")|$(cat "$T/s3/encryption_key")" = "old+pw/1=|enc old 0123456789abcdef0123456789"
+  test "$(cat "$T/s3/db_password")|$(cat "$T/s3/encryption_key")" = "$OLD_PW|$OLD_ENC"
 check "make-secrets --from-env: URL built from POSTGRES_PASSWORD, escaped, dev DATABASE_URL ignored" \
-  test "$(cat "$T/s3/database_url")" = 'postgresql://bunker46:old%2Bpw%2F1%3D@db:5432/bunker46'
+  test "$(cat "$T/s3/database_url")" = "postgresql://bunker46:${OLD_PW_HEX}%2B%2F1%3D@db:5432/bunker46"
 cp "$T/old.env" "$T/oldp.env"
-printf '%s\n' 'NSEC_ENCRYPTION_KEY=nsec-old-0123456789abcdef0123456789abcdef' >>"$T/oldp.env"
+printf '%s\n' "NSEC_ENCRYPTION_KEY=$OLD_NSEC" >>"$T/oldp.env"
 bash "$MS" --dir "$T/s3p" --from-env "$T/oldp.env" >"$T/s3p.out" 2>&1
 check "make-secrets --from-env: inactive purpose key NOT copied by default (file empty)" test ! -s "$T/s3p/nsec_encryption_key"
 check "make-secrets --from-env: ... and a warning names it, without its value" \
-  bash -c "grep -q 'NOT copying NSEC_ENCRYPTION_KEY' '$T/s3p.out' && ! grep -q nsec-old '$T/s3p.out'"
+  bash -c "grep -q 'NOT copying NSEC_ENCRYPTION_KEY' '$T/s3p.out' && ! grep -qF '$OLD_NSEC' '$T/s3p.out'"
 bash "$MS" --dir "$T/s3k" --from-env "$T/oldp.env" --keep-purpose-keys >/dev/null 2>&1
 check "make-secrets --from-env --keep-purpose-keys: copied" same_value "$T/s3k/nsec_encryption_key" "$T/oldp.env" NSEC_ENCRYPTION_KEY
 printf 'ENCRYPTION_KEY=${X}\n' >"$T/bad.env"
@@ -260,7 +268,7 @@ check "make-secrets --to-env: refuses to overwrite" bash -c "! bash '$MS' --dir 
 # EXIT trap must still remove the temp file (it held secrets)
 bash "$MS" --dir "$T/qsrc" >/dev/null 2>&1
 chmod u+w "$T/qsrc/encryption_key"
-printf '%s' "both'quote\"kinds-0123456789abcdef0123456789abcdef" >"$T/qsrc/encryption_key"
+printf '%s' "$(rk 12)'$(rk 12)\"$(rk 12)" >"$T/qsrc/encryption_key"   # both quote kinds
 mkdir -m 0700 "$T/q'dir"
 check "make-secrets --to-env: value with both quote kinds refused" bash -c "! bash \"\$1\" --dir \"\$2\" --to-env \"\$3\" >/dev/null 2>&1" _ "$MS" "$T/qsrc" "$T/q'dir/out.env"
 check "make-secrets --to-env: ... temp file removed although the path holds an apostrophe" test -z "$(ls -A "$T/q'dir")"
@@ -291,7 +299,7 @@ export -f rc
 if rc up -d >"$T/rc.out" 2>&1; then ok "run-compose up -d runs"; else nok "run-compose up -d runs"; cat "$T/rc.out"; fi
 check "run-compose: secrets dir 0700 root" test "$(mode_owner "$T/run/secrets")" = "700 0"
 check "run-compose: encryption_key file 0400 uid 1001 with the value" \
-  test "$(mode_owner "$T/run/secrets/encryption_key")|$(cat "$T/run/secrets/encryption_key")" = "400 1001|enc old 0123456789abcdef0123456789"
+  test "$(mode_owner "$T/run/secrets/encryption_key")|$(cat "$T/run/secrets/encryption_key")" = "400 1001|$OLD_ENC"
 check "run-compose: db_password 0400 root" test "$(mode_owner "$T/run/secrets/db_password")" = "400 0"
 check "run-compose: no secret key name in compose's environment" \
   bash -c "! grep -qxE 'POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY' '$T/stub.envnames'"
@@ -357,7 +365,9 @@ case "$1" in
   encrypt) in="${@: -2:1}"; out="${@: -1}"; { echo "STUBCRED $(date +%s%N)"; base64 -w0 <"$in"; } >"$out" ;;
   decrypt)
     in="${@: -2:1}"
+    out="${@: -1}"
     [ "$(head -c 8 "$in")" = STUBCRED ] || { echo "stub: not a credential" >&2; exit 1; }
+    [ "$out" = - ] || exec >"$out"
     tail -n +2 "$in" | base64 -d
     case "$in" in */.sovereignbunker.env.cred.*) [ "${STUB_CORRUPT:-0}" = 1 ] && echo extra ;; esac
     true
@@ -408,13 +418,14 @@ check "enroll: env with a reference refused" bash -c "! en --env-file '$T/bad.en
 
 # key changes against the credential being replaced
 grep -v '^ENCRYPTION_KEY=' "$T/enroll.env" >"$T/changed.env"
-echo "ENCRYPTION_KEY='changed-0123456789abcdef0123456789abcdef'" >>"$T/changed.env"
+CHANGED="$(rk)"
+echo "ENCRYPTION_KEY='$CHANGED'" >>"$T/changed.env"
 sum_before="$(cred_sum)"
 en --env-file "$T/changed.env" >"$T/kc.out" 2>&1
 check "enroll: changed ENCRYPTION_KEY refused" test "$(cred_sum)" = "$sum_before"
-check "enroll: ... naming the key, never a value" bash -c "grep -q 'ENCRYPTION_KEY: differs' '$T/kc.out' && ! grep -q 'changed-0123' '$T/kc.out'"
+check "enroll: ... naming the key, never a value" bash -c "grep -q 'ENCRYPTION_KEY: differs' '$T/kc.out' && ! grep -qF '$CHANGED' '$T/kc.out'"
 cp "$T/enroll.env" "$T/added.env"
-echo "NSEC_ENCRYPTION_KEY='added-0123456789abcdef0123456789abcdef'" >>"$T/added.env"
+echo "NSEC_ENCRYPTION_KEY='$(rk)'" >>"$T/added.env"
 check "enroll: activating a purpose key refused" bash -c "! en --env-file '$T/added.env' >/dev/null 2>&1"
 check "enroll: --allow-key-change accepts the change" bash -c "en --env-file '$T/changed.env' --allow-key-change >/dev/null 2>&1"
 check "enroll: ... and the old credential is kept as .prev" bash -c "PATH='$T/sbin:$PATH' STUB_LOG=/dev/null systemd-creds decrypt --name=sovereignbunker.env '$T/etc/sb.cred.prev' - | cmp -s - '$T/enroll.env'"
@@ -426,12 +437,12 @@ check "enroll: --replace-unreadable replaces it" bash -c "en --replace-unreadabl
 
 # key changes against a plain-Compose <repo>/secrets
 mkdir -m 0700 "$T/tree/secrets"
-printf '%s' 'other-0123456789abcdef0123456789abcdef' >"$T/tree/secrets/encryption_key"
+printf '%s' "$(rk)" >"$T/tree/secrets/encryption_key"
 check "enroll: env differing from <repo>/secrets refused" bash -c "! en >/dev/null 2>&1"
 bash -c '. "$1/deploy/lib-env.sh"; sb_env_load "$2"; printf "%s\n" "${SB_ENV[ENCRYPTION_KEY]}" >"$3/encryption_key"; printf "%s" "${SB_ENV[POSTGRES_PASSWORD]}" >"$3/db_password"' \
   _ "$ROOT" "$T/enroll.env" "$T/tree/secrets"
 if en >"$T/sd.out" 2>&1 && grep -q "checked: the env holds the same keys as" "$T/sd.out"; then ok "enroll: env equal to <repo>/secrets accepted (trailing newline ignored)"; else nok "enroll: env equal to <repo>/secrets accepted"; cat "$T/sd.out"; fi
-printf '%s' 'nsec-0123456789abcdef0123456789abcdef' >"$T/tree/secrets/nsec_encryption_key"
+printf '%s' "$(rk)" >"$T/tree/secrets/nsec_encryption_key"
 check "enroll: purpose key active in <repo>/secrets but missing from the env refused" bash -c "! en >/dev/null 2>&1"
 rm -r "${T:?}/tree/secrets"
 
@@ -453,12 +464,52 @@ check "enroll: ... and that dir's mode left alone" test "$(stat -c %a "$T/gw")" 
 mkdir -m 0755 "$T/okdir"
 check "enroll: --cred in a new dir under a world-writable ancestor refused" \
   bash -c "! en --cred '$T/ww/newdir/sb.cred' >/dev/null 2>&1 && test ! -e '$T/ww/newdir'"
-tmode="$(stat -c %a "$T")"
-chmod 0777 "$T"
-check "enroll: checkout under a world-writable directory refused" bash -c "! en >/dev/null 2>&1"
-chmod "$tmode" "$T"
+# A checkout below a world-writable directory: its own fixture, inside a private one ($T stays
+# 0700; the stubs on PATH live in $T/sbin, outside it).
+mkdir -m 0700 "$T/wwfix"
+mkdir "$T/wwfix/open"
+chmod 0777 "$T/wwfix/open"
+cp -a "$T/tree" "$T/wwfix/open/tree"
+check "enroll: checkout under a world-writable directory refused" \
+  bash -c "! EN='$T/wwfix/open/tree/deploy/enroll-tpm.sh' en >/dev/null 2>&1"
+chmod 0755 "$T/wwfix/open"
+check "enroll: ... the same checkout accepted once that directory is not world-writable" \
+  bash -c "EN='$T/wwfix/open/tree/deploy/enroll-tpm.sh' en >/dev/null 2>&1"
+check "test harness: \$T stays private (0700)" test "$(stat -c %a "$T")" = 700
 check "enroll: --cred in an existing root-owned 0755 dir accepted" bash -c "en --cred '$T/okdir/sb.cred' >/dev/null 2>&1"
 check "enroll: ... and that dir's mode left alone (no chmod 0700)" test "$(stat -c %a "$T/okdir")" = 755
+
+# ---- docs/TPM-DEPLOY.md "Removing the mechanism", step 1, run as documented (paths redirected
+#      into the test dir): all or nothing, purpose keys kept, only non-secret lines in .env.
+BACK_BLOCK="$(awk '/^sudo sh -euc .$/ { on = 1; next } on && /^.$/ { exit } on { print }' "$ROOT/docs/TPM-DEPLOY.md")"
+BACK_BLOCK="${BACK_BLOCK//\/run\/sb-recover/$T/rr}"
+BACK_BLOCK="${BACK_BLOCK//\/etc\/sovereignbunker\/sovereignbunker.env.cred/$T/back.cred}"
+back_run() { (cd "$1" && env PATH="$T/sbin:$PATH" STUB_LOG=/dev/null sh -euc "$BACK_BLOCK") >"$T/back.out" 2>&1; }
+export BACK_BLOCK
+export -f back_run
+check "back to Compose: the documented step-1 block was found" grep -q 'make-secrets.sh --from-env' <<<"$BACK_BLOCK"
+BACK_NSEC="$(rk)"
+printf '%s\n' "POSTGRES_PASSWORD=$(rk 12)" "  export JWT_SECRET = $(rk)" "JWT_REFRESH_SECRET=$(rk)" \
+  "ENCRYPTION_KEY=$(rk)" "NSEC_ENCRYPTION_KEY=$BACK_NSEC" 'COMPOSE_PROJECT_NAME=oldproj' \
+  'WEBAUTHN_RP_NAME=Sovereign Bunker' >"$T/back.env"
+env PATH="$T/sbin:$PATH" STUB_LOG=/dev/null systemd-creds encrypt --name=sovereignbunker.env "$T/back.env" "$T/back.cred"
+mkdir -m 0700 "$T/back"
+cp -a "$T/tree/deploy" "$T/back/"
+if back_run "$T/back" && grep -q '^converted' "$T/back.out"; then ok "back to Compose: step 1 converts"; else nok "back to Compose: step 1 converts"; cat "$T/back.out"; fi
+check "back to Compose: purpose key in use is kept" same_value "$T/back/secrets/nsec_encryption_key" "$T/back.env" NSEC_ENCRYPTION_KEY
+check "back to Compose: ENCRYPTION_KEY copied" same_value "$T/back/secrets/encryption_key" "$T/back.env" ENCRYPTION_KEY
+check "back to Compose: .env holds the settings (project included) and no secret key" \
+  bash -c "grep -qx 'COMPOSE_PROJECT_NAME=oldproj' '$T/back/.env' && grep -qx 'WEBAUTHN_RP_NAME=Sovereign Bunker' '$T/back/.env' \
+    && ! grep -qE 'PASSWORD|SECRET|ENCRYPTION_KEY' '$T/back/.env' && test \"\$(stat -c %a '$T/back/.env')\" = 600"
+mkdir -m 0700 "$T/back2" "$T/back2/secrets"
+cp -a "$T/tree/deploy" "$T/back2/"
+check "back to Compose: an existing ./secrets stops it before anything is written" \
+  bash -c "! back_run '$T/back2' && ! grep -q '^converted' '$T/back.out' && test ! -e '$T/back2/.env' -a -z \"\$(ls -A '$T/back2/secrets')\""
+printf 'garbage\n' >"$T/back.cred"
+mkdir -m 0700 "$T/back3"
+cp -a "$T/tree/deploy" "$T/back3/"
+check "back to Compose: a credential that does not decrypt stops it, nothing written" \
+  bash -c "! back_run '$T/back3' && test ! -e '$T/back3/secrets' -a ! -e '$T/back3/.env' -a ! -e '$T/back3/.env.new'"
 
 # ---------------------------------------------------------------- export-recovery-kit.sh, backup-db.sh
 if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
@@ -478,21 +529,22 @@ else
     test "$(head -n 3 "$T/bk.args" 2>/dev/null | tr '\n' ' ')" = "compose -p myproj "
   age-keygen -o "$T/kit.key" 2>/dev/null
   R="$(age-keygen -y "$T/kit.key")"
-  printf '%s\n' '  ENCRYPTION_KEY=enc-kit-0123456789abcdef0123456789abcdef' 'JWT_SECRET=jwt-kit-0123456789abcdef0123456789abcdef' \
-    'POSTGRES_PASSWORD=pgkit' 'WEBAUTHN_RP_NAME=Sovereign Bunker' \
-    "TOTP_ENCRYPTION_KEY=\"totp it's 0123456789abcdef0123456789\"" >"$T/kit.env"
+  KIT_ENC="$(rk)" KIT_JWT="$(rk)" KIT_PG="$(rk 12)" KIT_TOTP="totp it's $(rk)"   # apostrophe + spaces
+  printf '%s\n' "  ENCRYPTION_KEY=$KIT_ENC" "JWT_SECRET=$KIT_JWT" \
+    "POSTGRES_PASSWORD=$KIT_PG" 'WEBAUTHN_RP_NAME=Sovereign Bunker' \
+    "TOTP_ENCRYPTION_KEY=\"$KIT_TOTP\"" >"$T/kit.env"
   mkdir -p "$T/kit" "$T/kitfull"
   if bash "$ROOT/deploy/export-recovery-kit.sh" --env-file "$T/kit.env" --out "$T/kit" --recipient "$R" >"$T/kit.out" 2>&1; then ok "kit: default export"; else nok "kit: default export"; cat "$T/kit.out"; fi
   age -d -i "$T/kit.key" "$T/kit"/*.age >"$T/kit.plain"
   sb_env_load "$T/kit.plain" 2>/dev/null
   check "kit: AES keys only, values exact" test "${SB_ENV[ENCRYPTION_KEY]-}|${SB_ENV[TOTP_ENCRYPTION_KEY]-}|${SB_ENV[JWT_SECRET]-absent}" = \
-    "enc-kit-0123456789abcdef0123456789abcdef|totp it's 0123456789abcdef0123456789|absent"
-  check "kit: output holds no value" bash -c "! grep -qF enc-kit '$T/kit.out'"
+    "$KIT_ENC|$KIT_TOTP|absent"
+  check "kit: output holds no value" bash -c "! grep -qF '$KIT_ENC' '$T/kit.out'"
   bash "$ROOT/deploy/export-recovery-kit.sh" --env-file "$T/kit.env" --out "$T/kitfull" --full --recipient "$R" >/dev/null 2>&1
   age -d -i "$T/kit.key" "$T/kitfull"/*.age >"$T/kitfull.plain"
   sb_env_load "$T/kitfull.plain" 2>/dev/null
   check "kit --full: every key, values exact" test "${SB_ENV[JWT_SECRET]-}|${SB_ENV[POSTGRES_PASSWORD]-}|${SB_ENV[WEBAUTHN_RP_NAME]-}" = \
-    "jwt-kit-0123456789abcdef0123456789abcdef|pgkit|Sovereign Bunker"
+    "$KIT_JWT|$KIT_PG|Sovereign Bunker"
   mkdir -p "$T/kitbad"
   printf '%s\n' 'MASTER=abc' 'ENCRYPTION_KEY="${MASTER}"' >"$T/kitbad.env"
   check "kit: reference refused, no kit written" bash -c "! bash '$ROOT/deploy/export-recovery-kit.sh' --env-file '$T/kitbad.env' --out '$T/kitbad' --recipient '$R' >/dev/null 2>&1 && test -z \"\$(ls -A '$T/kitbad')\""

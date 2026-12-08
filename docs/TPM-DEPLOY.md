@@ -323,9 +323,17 @@ scenario the whole design exists to make impossible — hence the mandatory offl
 ## Backups under the unit
 
 `scripts/backup-db.sh` runs `docker compose exec -T db pg_dump ...` and needs no secret in its
-environment (the dump runs over the container's local socket). Without `COMPOSE_PROJECT_NAME` in
-its environment it uses the checkout's directory name, the unit's default; if the unit's env sets
-`COMPOSE_PROJECT_NAME`, set the same in the backup job's environment. Schedule it as in `docs/BACKUP.md`.
+environment (the dump runs over the container's local socket). Schedule it as in `docs/BACKUP.md`,
+and **always set `COMPOSE_PROJECT_NAME` in the job's environment to the unit's project**: the
+`COMPOSE_PROJECT_NAME` in the unit's env if it sets one, else the checkout's directory name
+(`sovereignbunker` for `/opt/sovereignbunker`). Left unset, Compose would take a
+`COMPOSE_PROJECT_NAME` from a `.env` in the checkout, which the unit ignores, and dump another
+project's database or none.
+
+```ini
+# in sovereignbunker-backup.service ([Service]), next to BACKUP_AGE_RECIPIENT:
+Environment=COMPOSE_PROJECT_NAME=sovereignbunker
+```
 
 ## Rotating the credential
 
@@ -341,23 +349,56 @@ its environment it uses the checkout's directory name, the unit's default; if th
 
 ## Removing the mechanism
 
-Convert the credential itself, which holds exactly the keys in effect, **with
-`--keep-purpose-keys`**: the unit passes every key in the env to the server, so a
-`NSEC_`/`TOTP_ENCRYPTION_KEY` there is in use, and dropping it (the default of `--from-env`, meant
-for the old env-var Compose `.env`) makes every row encrypted under it unreadable.
+Convert the credential itself, which holds exactly the keys and settings in effect. Its secrets go
+to `./secrets`, **with `--keep-purpose-keys`**: the unit passes every key in the env to the server,
+so a `NSEC_`/`TOTP_ENCRYPTION_KEY` there is in use, and dropping it (the default of `--from-env`,
+meant for the old env-var Compose `.env`) makes every row encrypted under it unreadable. Its
+non-secret settings (`COMPOSE_PROJECT_NAME`, `WEBAUTHN_*`, `CORS_ORIGINS`, `PUBLIC_BASE_URL`,
+`ALLOW_REGISTRATION`, ...) go to `.env`, where plain Compose reads them.
+
+`make-secrets.sh` never overwrites, so `./secrets` and `.env` must not exist. A `./secrets` left
+from a plain-Compose setup before enrollment is not what the unit used: move it aside (and shred it
+once the new stack is checked). A `.env` should have been shredded at the cut-over; if one is left,
+move it aside as well.
+
+**Step 1, all or nothing.** The block stops at the first failure, before anything is shredded and
+before the unit is touched. The decrypted env stays on tmpfs (`/run/sb-recover`) until step 3. If
+it fails, fix the cause and run it again (a `./secrets` or `.env.new` the failed run left behind:
+shred and remove it first); if you give up, `sudo shred -u /run/sb-recover/sovereignbunker.env`
+(tmpfs is also cleared at reboot).
 
 ```sh
 cd /opt/sovereignbunker
-sudo systemctl disable --now sovereignbunker.service
-sudo install -d -m 0700 /run/sb-recover                     # tmpfs: the plaintext never hits the disk
-sudo systemd-creds decrypt --name=sovereignbunker.env \
-  /etc/sovereignbunker/sovereignbunker.env.cred /run/sb-recover/sovereignbunker.env
-sudo deploy/make-secrets.sh --from-env /run/sb-recover/sovereignbunker.env --keep-purpose-keys   # -> ./secrets
-sudo shred -u /run/sb-recover/sovereignbunker.env
+sudo sh -euc '
+  [ ! -e secrets ] || { echo "./secrets exists: move it aside first" >&2; exit 1; }
+  [ ! -e .env ] || { echo ".env exists: move it aside first" >&2; exit 1; }
+  install -d -m 0700 /run/sb-recover                       # tmpfs: the plaintext never hits the disk
+  systemd-creds decrypt --name=sovereignbunker.env \
+    /etc/sovereignbunker/sovereignbunker.env.cred /run/sb-recover/sovereignbunker.env
+  deploy/make-secrets.sh --from-env /run/sb-recover/sovereignbunker.env --keep-purpose-keys
+  # Every line but the secret keys (and SB_SECRETS_DIR, which only the unit sets) goes to .env.
+  secret="^[[:space:]]*(export[[:space:]]+)?(POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY|SB_SECRETS_DIR)[[:space:]]*="
+  (umask 077 && grep -Ev "$secret" /run/sb-recover/sovereignbunker.env >.env.new) || [ $? -eq 1 ]
+  # Independent second check (unanchored): any secret key assignment left anywhere stops it.
+  leak="(^|[^A-Z_])(POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY)[[:space:]]*="
+  if grep -Eq "$leak" .env.new; then echo "a secret line is left in .env.new" >&2; exit 1; fi
+  mv -n .env.new .env && [ ! -e .env.new ]
+  echo "converted: ./secrets and .env written"
+'
 ```
 
-Put the non-secret settings into `.env` (plain Compose reads them from there), including
-`COMPOSE_PROJECT_NAME` if the env set one, then `sudo docker compose up --build -d`, log in and check
-that your keys are listed. Only then remove the unit and the credential (permanent for the sealed
-copy; keep your offline `.env`):
-`sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && sudo systemctl daemon-reload`.
+**Step 2.** Only after step 1 printed `converted`: stop the unit and start plain Compose under the
+same project (the directory name, or the `COMPOSE_PROJECT_NAME` now in `.env`), then log in and
+check that your keys are listed.
+
+```sh
+sudo systemctl disable --now sovereignbunker.service && sudo docker compose up --build -d
+```
+
+**Step 3.** Only after that check: remove the plaintext copy, the unit and the credential
+(permanent for the sealed copy; keep your offline `.env`).
+
+```sh
+sudo shred -u /run/sb-recover/sovereignbunker.env
+sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && sudo systemctl daemon-reload
+```

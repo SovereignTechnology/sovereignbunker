@@ -34,7 +34,8 @@ BACKUP_KEEP=30 ./scripts/backup-db.sh         # keep 30 newest (default 14; 0 = 
 
 Against the compose stack (default): `docker compose exec -T db pg_dump ...`, in the project Compose
 picks itself (`COMPOSE_PROJECT_NAME` from `.env`, else the checkout's directory name), or in
-`COMPOSE_PROJECT_NAME` if the job's environment sets it.
+`COMPOSE_PROJECT_NAME` if the job's environment sets it. Under the TPM unit, always set it (see
+`docs/TPM-DEPLOY.md`, "Backups under the unit"): the unit ignores `.env`.
 Against any other Postgres: `DATABASE_URL=postgresql://user:pass@host:5432/bunker46 ./scripts/backup-db.sh`.
 
 Schedule with a systemd timer or cron on the Docker host, e.g. daily 03:30:
