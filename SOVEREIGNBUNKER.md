@@ -18,6 +18,28 @@ into `main` are done locally, never with GitHub's or GitLab's merge button.
 
 ## What differs from upstream
 
+- **Hold and ask** (ours; not yet offered upstream). A connection set to `ASK` holds a request it has no
+  permission for instead of refusing it: the client gets one NIP-46 `auth_url` reply pointing at the
+  Approvals page, the operator answers there (allow once, always allow, deny), and the client then gets the
+  final reply under the same request id. Refusals and timeouts keep the exact text
+  `Permission denied for sign_event kind:N`. This is what lets BIES log in through a remote signer. Details
+  and the two settings (`PUBLIC_BASE_URL`, `ASK_APPROVAL_TTL_MS`) are in the README. The default stays
+  `DENY` in the database and the API, so no existing connection changes behaviour; both forms that make a
+  new connection in the web app start on ask. Alongside it:
+  - the operator's permission choice at creation is honoured as sent (an empty choice means no
+    permissions, a bad one is a 400, and the old `perms` string that was silently dropped on error is gone);
+  - repeated requests no longer pile up duplicate pending rows for the same method (a migration cleans
+    existing duplicates and never drops a grant);
+  - a refusal is logged as `DENIED`, not `ERROR`.
+- **QR screenshot import** (ours; not yet offered upstream). The "Use Nostrconnect URI" form also takes a
+  picture of a client's QR code: Ctrl+V, a paste button, or an image file. It is read in the browser (the
+  `qr` package), never uploaded, and only a `nostrconnect://` text is used. Nothing is created until the
+  operator presses Create Connection.
+- **Desktop alerts** (ours; not yet offered upstream). Turned on per browser on the Approvals page, the web
+  app shows a browser notification when a request is held for the operator and the app is open in a tab. It
+  names the app and the kind of request, never the content, and cannot answer it. While it is on, an open
+  tab renews its own session, so that alerts do not stop when the access token runs out. There is no push
+  service and no server change.
 - **Carried fixes** that we also offered upstream, listed newest first:
   - `connect` replies `ack` unless the request presents the connection's own secret. This is upstream
     PR #26; rust-nostr clients such as ngit 3.x need it to sign at all.
@@ -35,7 +57,7 @@ merge conflict:
 - the `@bunker46/*` package names;
 - the database and role names;
 - environment variable keys;
-- browser storage keys (`bunker46-settings`, `bunker46-ui`);
+- browser storage keys (`bunker46-settings`, `bunker46-ui`, `bunker46-desktop-alerts`);
 - the event channel prefix;
 - the TOTP issuer and WebAuthn RP name (changing them would split existing authenticator entries);
 - the key-derivation salt `bunker46:encryption-key:v2`. Changing it makes every stored key

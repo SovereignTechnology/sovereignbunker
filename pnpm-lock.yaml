@@ -215,6 +215,9 @@ importers:
       nostr-tools:
         specifier: ^2.25.2
         version: 2.25.2(typescript@6.0.3)
+      qr:
+        specifier: ^0.7.2
+        version: 0.7.2
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -7112,6 +7115,13 @@ packages:
       }
     engines: { node: '>=20' }
 
+  qr@0.7.2:
+    resolution:
+      {
+        integrity: sha512-yovYRuacJBJkG9fWSwcB2bKZhr58c04DpOXguDU+rAAoJZdi6/J3DtlomkKqdd1MutIptIK+kigWmT7LKz8y7A==,
+      }
+    engines: { node: '>= 20.19.0' }
+
   qrcode@1.5.4:
     resolution:
       {
@@ -12579,6 +12589,8 @@ snapshots:
   qified@0.10.1:
     dependencies:
       hookified: 2.2.0
+
+  qr@0.7.2: {}
 
   qrcode@1.5.4:
     dependencies:
