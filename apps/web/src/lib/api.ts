@@ -53,10 +53,11 @@ class ApiClient {
     return res.json();
   }
 
-  async delete(path: string): Promise<void> {
+  async delete(path: string, body?: unknown): Promise<void> {
     const res = await fetch(`${BASE_URL}${path}`, {
       method: 'DELETE',
-      headers: this.getHeaders(),
+      headers: this.getHeaders(!!body),
+      body: body ? JSON.stringify(body) : undefined,
       credentials: 'include',
     });
     if (!res.ok) throw await this.handleError(res);

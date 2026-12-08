@@ -1,21 +1,38 @@
+# Trust X-Forwarded-For only from our own private-range peers (a TLS proxy running on the same
+# host or docker network). Peers outside these ranges get their own socket address, so a direct
+# client can never spoof X-Forwarded-For. If the TLS edge is reachable at a public IP instead,
+# add its CIDR to `trusted_proxies` below (e.g. `trusted_proxies static 203.0.113.0/24`).
+{
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
 :8080 {
 	root * /srv
 	encode gzip zstd
+	# Security headers. CSP: the SPA is self-contained (no third-party origins, no inline
+	# scripts — Vite emits external assets only). style-src needs 'unsafe-inline' because
+	# Vue binds dynamic :style attributes. QR codes are data: URLs.
 	header {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		X-XSS-Protection "1; mode=block"
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 	}
 
 	# route keeps order: API proxy first, then SPA fallback (try_files has higher default order than reverse_proxy)
 	route {
 		reverse_proxy /api* server:3000 {
-			# Pass through proxy headers from upstream (e.g. caddy-docker-proxy) so NestJS gets real client IP for sessions/throttling
-			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
-			header_up X-Real-IP {http.request.header.X-Real-IP}
-			header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
+			# Resolved by the trusted_proxies rules above: {client_ip} is the peer's socket
+			# address for direct connections, and the left-most untrusted X-Forwarded-For entry
+			# when the peer is a trusted private-range proxy. Never the raw client header.
+			header_up X-Forwarded-For {http.request.client_ip}
+			header_up X-Real-IP {http.request.client_ip}
+			header_up X-Forwarded-Proto {http.request.scheme}
 		}
 		try_files {path} /index.html
 		file_server

@@ -17,17 +17,18 @@ export type PermissionDescriptor = z.infer<typeof PermissionDescriptorSchema>;
  * Conservative default permissions seeded on a newly created connection when neither the client
  * (via the connect request) nor the operator (via the dashboard) supplies an explicit set.
  *
- * Bounded to common signing kinds (profile, note, contacts, DM, reaction). It deliberately grants
- * NO nip04/nip44 decrypt (nor encrypt), so a fresh connection can never act as a blanket decryption
- * oracle on the user's key. The RPC handler is default-deny, so a connection with zero permissions
- * can perform no signing/encryption until these — or explicit permissions — are granted.
+ * Ordinary kinds only — the same set the approvals flow treats as confirmable by a single click:
+ * note (1), reposts (6, 16) and reactions/likes (7). Deliberately NOT seeded: profile (0),
+ * contact list (3), encrypted DMs (4) and everything else, which can rewrite the user's identity
+ * or graph without any further confirmation. Anything beyond these requires the operator to grant
+ * it explicitly (dashboard, connect perms, or an approval). The RPC handler is default-deny, so a
+ * connection with no stored permissions can perform no signing/encryption at all.
  */
 export const DEFAULT_CONNECTION_PERMISSIONS: readonly PermissionDescriptor[] = [
-  { method: 'sign_event', kind: 0 }, // profile metadata
   { method: 'sign_event', kind: 1 }, // short text note
-  { method: 'sign_event', kind: 3 }, // contacts / follow list
-  { method: 'sign_event', kind: 4 }, // encrypted direct message
+  { method: 'sign_event', kind: 6 }, // repost
   { method: 'sign_event', kind: 7 }, // reaction
+  { method: 'sign_event', kind: 16 }, // generic repost
 ];
 
 export function parsePermissionString(perm: string): PermissionDescriptor {

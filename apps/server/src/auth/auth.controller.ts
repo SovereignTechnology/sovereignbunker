@@ -215,14 +215,29 @@ export class AuthController {
     return { secret, otpauthUrl, qrCodeDataUrl };
   }
 
+  /**
+   * Step-up check for mutations that change the account's second-factor material (TOTP enable/disable,
+   * passkey register/delete). A stolen access token alone must not be enough to lock the owner out
+   * or plant an attacker-controlled factor, so these all require the current password.
+   */
+  private async requireCurrentPassword(userId: string, password: unknown): Promise<void> {
+    if (typeof password !== 'string' || password.length === 0) {
+      throw new BadRequestException('Password is required');
+    }
+    const user = await this.usersService.findById(userId);
+    const ok = await this.usersService.verifyPassword(user, password);
+    if (!ok) throw new UnauthorizedException('Current password is incorrect');
+  }
+
   @Post('totp/enable')
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   async enableTotp(
     @Req() req: FastifyRequest & { user: { sub: string; sessionId?: string } },
-    @Body() body: { secret: string; code: string },
+    @Body() body: { secret: string; code: string; password?: string },
   ) {
+    await this.requireCurrentPassword(req.user.sub, body.password);
     const { verifySync } = await import('otplib');
     const result = verifySync({ token: body.code, secret: body.secret });
     const valid = result.valid;
@@ -239,7 +254,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  async disableTotp(@Req() req: FastifyRequest & { user: { sub: string } }) {
+  async disableTotp(
+    @Req() req: FastifyRequest & { user: { sub: string } },
+    @Body() body: { password?: string },
+  ) {
+    await this.requireCurrentPassword(req.user.sub, body?.password);
     await this.usersService.disableTotp(req.user.sub);
     return { success: true };
   }
@@ -315,9 +334,12 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async passkeyRegisterVerify(
     @Req() req: FastifyRequest & { user: { sub: string } },
-    @Body() body: RegistrationResponseJSON,
+    @Body() body: RegistrationResponseJSON & { password?: string },
   ) {
-    const result = await this.passkeyService.verifyRegistration(req.user.sub, body);
+    await this.requireCurrentPassword(req.user.sub, body.password);
+    const response = { ...body };
+    delete response.password;
+    const result = await this.passkeyService.verifyRegistration(req.user.sub, response);
     return { verified: result.verified };
   }
 
@@ -362,7 +384,9 @@ export class AuthController {
   async deletePasskey(
     @Req() req: FastifyRequest & { user: { sub: string } },
     @Param('id') id: string,
+    @Body() body: { password?: string },
   ) {
+    await this.requireCurrentPassword(req.user.sub, body?.password);
     await this.passkeyService.deletePasskey(req.user.sub, id);
     return { success: true };
   }
