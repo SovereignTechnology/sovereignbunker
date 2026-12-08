@@ -78,7 +78,8 @@ Keep `ENCRYPTION_KEY` semantics, but stop storing it plaintext:
 
 1. One-time: `systemd-creds` (or a small `tpm2` unwrap helper) seals the key to the host
    (`host+tpm2+<pcr-mask>`), emits `/etc/sovereignbunker/master.key` (0600, root).
-2. Container gets the key via a tmpfs mount + env file, never from disk-backed `.env`.
+2. Container gets the key as a file on tmpfs (a Compose secret at `/run/secrets/`), never from its
+   environment (Docker stores that on disk) or a disk-backed `.env`.
 3. Rotation runbook: generate new key → `REKEY=1` pass: decrypt with old, re-encrypt with new
    (script mode of the server: one-shot `crypto:rekey` command that walks `nsec_keys` and
    `users.totp_secret`, re-encrypts and rewrites in one transaction). Pairing-secret HMACs are a
@@ -106,8 +107,9 @@ companion `docs/TPM-DEPLOY.md`; `crypto:rekey` (dual-key window) is still open.
 
 ## Interim hardening (already useful before any of the above)
 
-- `ENCRYPTION_KEY` moves out of `docker-compose.yml` into a root-only env file (`0600`,
-  `systemd EnvironmentFile` or podman `--env-file`), never in the repo or image.
+- Done: `ENCRYPTION_KEY` and the other secrets are no longer in `docker-compose.yml` or the
+  container environment: they are files (`deploy/make-secrets.sh`, mounted as Compose secrets,
+  read by the entrypoint), never in the repo or image.
 - Secret scanning: gitleaks (or equivalent) in CI is **not yet wired** — proposed hardening, not
   an existing control. Add `gitleaks detect` over the repo and the built image before claiming this.
 - Host: `NoNewPrivileges`, `PrivateTmp`, read-only rootfs for the app container, seccomp default,

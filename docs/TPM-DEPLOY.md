@@ -1,143 +1,192 @@
 # SovereignBunker under systemd with TPM-sealed secrets
 
-Status: **implementation merged as deploy tooling; not yet executed on any host.** The enroll
-script is statically checked (`shellcheck`) but its TPM operations were authored, not run — the
-machine that wrote this doc has a TPM and `systemd-creds`, but the authoring sandbox refused the
-invocation. Treat the first run on the target host as a controlled change and verify each step
-below.
+Status: **deploy tooling, not yet executed on any host with a TPM.** What is tested: the scripts'
+logic with stub `systemd-creds`/`systemctl`/`docker` (`deploy/test/run-tests.sh`), and the real
+Compose stack started through the unit's own wrapper without a TPM, with temp directories standing
+in for systemd's credential and runtime directories (`deploy/test/compose-smoke.sh`, both in CI).
+What is not: sealing and unsealing with a real TPM, the unit under real systemd, reboots and PCR
+policies. Treat the first run on the target host as a controlled change and verify each step below.
 
 ## What this gives you
 
-`docker-compose.yml` needs `ENCRYPTION_KEY`, `JWT_SECRET`, `JWT_REFRESH_SECRET`,
-`POSTGRES_PASSWORD` and friends as plaintext environment values. On a normal deploy they sit in a
-`.env` file on disk forever. Anyone who reads the host's disk (snapshot, stolen drive, careless
-`docker save`/`inspect` on a backed-up volume) gets the master key and every encrypted nsec
-falls to them.
+The stack needs `ENCRYPTION_KEY`, `JWT_SECRET`, `JWT_REFRESH_SECRET` and `POSTGRES_PASSWORD`
+(plus optional purpose keys). On a plain Compose deploy they sit in files under `./secrets` on disk
+forever. Anyone who reads the host's disk (snapshot, stolen drive, backed-up volume) gets the master
+key and every encrypted nsec falls to them.
 
 With this setup:
 
 - Secrets live only in `/etc/sovereignbunker/sovereignbunker.env.cred`, sealed with
   `systemd-creds --with-key=host+tpm2`. The blob is useless on any other machine and useless to a
   non-root reader on this one.
-- At service start, systemd unseals it into a **tmpfs** (`$CREDENTIALS_DIRECTORY`, root-only,
-  ephemeral). Compose reads values from the environment, never from a file on disk.
+- At service start, systemd unseals it into a root-only credentials directory
+  (`$CREDENTIALS_DIRECTORY`). `deploy/run-compose.sh` parses it (Compose dotenv rules, never
+  sourced as shell) and writes one file per secret into `/run/sovereignbunker/secrets`
+  (`RuntimeDirectory=`, tmpfs, root `0700`, removed when the unit stops). The containers mount
+  those files (`docker-compose.yml` `secrets:`) and read them at start.
+- **No secret is a container environment variable.** Docker stores a container's environment in
+  its config on disk (`/var/lib/docker/containers/<id>/config.v2.json`); a bind-mounted tmpfs file
+  it does not. CI checks both: no secret name in any container's `Config.Env`, and no secret value
+  anywhere under Docker's container state.
+- Docker never restarts these containers by itself (`deploy/compose.systemd.yml` sets
+  `restart: "no"`): after a power loss nothing starts before the unit, and the unit starts nothing
+  without the unsealed credential. The unit runs Compose in the foreground with
+  `--abort-on-container-exit`, so a crashed container stops the stack and `Restart=always` brings
+  it back through the credential path.
 - Reboots come up unattended (auto-unseal — the chosen policy). No human in the boot path, no
   passphrase on the wire, nothing in cloud metadata.
 - Nothing is written to the image, the compose file, or the repo.
 
-Residual risks (accepted, documented): a live, root-compromised host shows the secrets in process
-environment (`/proc/<pid>/environ`) — this is unavoidable without moving to KMS-per-operation, and
-out of scope; a stolen _running_ machine can be booted and the service inspected the same way.
-Sealing protects **at-rest** secrets only.
+Residual risks (accepted, documented): a live, root-compromised host can read the secrets from the
+running processes (`/proc/<pid>/environ` of the server, which loads them into its own environment)
+and from `/run/sovereignbunker` — unavoidable without moving to KMS-per-operation, and out of
+scope; a stolen _running_ machine can be inspected the same way. Sealing protects **at-rest**
+secrets only. Containers created before the cutover hold the old secrets in their stored config
+until they are removed (see "Cut over"); on an unencrypted disk, deleted files may survive in free
+blocks.
 
 ## Prerequisites
 
-- systemd ≥ 248 (`systemd-creds` present: `command -v systemd-creds`)
+- **systemd ≥ 250** (`systemctl --version`): `LoadCredentialEncrypted=` with TPM2 and the
+  `--tpm2-pcrs=` semantics used here. The enroll script refuses older versions. (A distribution
+  backport may work, but is untested.)
 - A TPM 2.0 (`ls /dev/tpm0 /dev/tpmrm0` — either is fine)
 - docker compose (v2) working for root
-- Repo checked out at `/opt/sovereignbunker` (or edit the paths in `deploy/*.service`)
-- A plaintext `/opt/sovereignbunker/.env` with all production values (create from
-  `.env.example`); you will destroy or offline this file during enrollment
-- An **offline recovery kit** (see below) exported and stored BEFORE enrollment. If the host
-  dies AND you have no offline copy of the AES keys, the secrets are gone forever — and every
-  stored nsec/TOTP ciphertext with them.
+- Repo checked out at `/opt/sovereignbunker` (or edit the paths in `deploy/sovereignbunker.service`)
+- A plaintext `/opt/sovereignbunker/.env` with all production values. Make a fresh one with
+  `sudo deploy/make-secrets.sh --write-env /opt/sovereignbunker/.env` (generated
+  `POSTGRES_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`; mode `0600`), then
+  add your non-secret settings (`CORS_ORIGINS`, `WEBAUTHN_*`, `PUBLIC_BASE_URL`,
+  `ALLOW_REGISTRATION=false`, ...). It follows Compose's dotenv rules (`KEY=VALUE`, values with
+  spaces need no quotes); `${...}` references, `$(...)`, backticks and multi-line values are
+  refused, by the enroll script and by the unit alike. You will destroy or offline this file
+  during enrollment.
+- An **offline recovery kit** (see below) exported and stored BEFORE enrollment. If the host dies
+  AND you have no offline copy of the AES keys, the secrets are gone forever — and every stored
+  nsec/TOTP ciphertext with them.
 
 ## Enroll
 
 ```sh
 cd /opt/sovereignbunker
 # 0. export the recovery kit FIRST (see "Offline recovery kit" below), then:
-sudo deploy/enroll-tpm.sh                  # interactive; prompts before overwriting an existing .cred
-# options: --env-file PATH   --shred   --pcrs 0,7   --yes
+sudo deploy/enroll-tpm.sh                  # interactive; prompts before replacing an existing .cred
+# options: --env-file PATH   --shred   --pcrs 0+7   --yes   --cred PATH   --no-unit
 ```
 
-The script: validates the env file (must set `ENCRYPTION_KEY`), seals it with
-`host+tpm2`, **verifies the seal by decrypting it back and byte-comparing**, installs and enables
-`sovereignbunker.service`, and prints the cut-over steps. It does not start the service and does
-not delete your plaintext.
+The script validates the env file with the unit's own parser (it must set `POSTGRES_PASSWORD`,
+`JWT_SECRET`, `JWT_REFRESH_SECRET` and `ENCRYPTION_KEY`), seals it with `host+tpm2` into a
+temporary file, **verifies that candidate by decrypting it and byte-comparing it with the source in
+a pipe** (no plaintext copy is written), and only then replaces the old `.cred`; on any failure the
+old credential stays untouched. It then installs and enables `sovereignbunker.service` and prints
+the cut-over steps. It does not start the service and does not delete your plaintext.
 
-Then cut over:
+## Cut over
+
+The old containers must go first: `docker compose down` removes them, and with them their stored
+config, which holds the old secrets as environment values if they came from an older
+`docker-compose.yml`. Plain `down` keeps the database volume; never add `-v` here.
 
 ```sh
-# stop whatever currently runs the stack (docker compose down, old unit, cron @reboot, ...)
+cd /opt/sovereignbunker
+sudo docker compose down                    # stop whatever runs the stack now (old unit, cron @reboot, ...)
 sudo systemctl start sovereignbunker
 sudo systemctl status sovereignbunker
 journalctl -u sovereignbunker -n 50 --no-pager
-# app healthy? then remove the plaintext:
+curl -fsS http://127.0.0.1:8080/ >/dev/null && echo WEB-UP      # the web UI listens on loopback
+# app healthy? then remove the plaintext, and any secret files from a plain-Compose setup:
 shred -u /opt/sovereignbunker/.env          # or --shred on the enroll invocation
+ls /opt/sovereignbunker/secrets 2>/dev/null && shred -u /opt/sovereignbunker/secrets/*
 ```
+
+**First account.** Whoever registers first owns the instance, so register before anyone else can
+reach it. The web UI is published on `127.0.0.1:8080` only (`WEB_BIND`, default `127.0.0.1`):
+register on the host or through `ssh -L 8080:127.0.0.1:8080 you@host` (with a password; add
+passkeys later on the real origin). Then expose it: a reverse proxy on the same host needs nothing
+more; for a proxy elsewhere, add `WEB_BIND=0.0.0.0` (or the LAN address) to the env file,
+re-enroll and restart the unit. Keep `ALLOW_REGISTRATION=false` in the env file.
 
 ## Verify the seal actually holds
 
 ```sh
 # 1. The .cred is not plaintext:
 head -c 64 /etc/sovereignbunker/sovereignbunker.env.cred | xxd | head -2   # not readable text
-# 2. It decrypts only here:
+# 2. It decrypts only here (prints the key NAMES, never the values):
 sudo systemd-creds decrypt --name=sovereignbunker.env \
-  /etc/sovereignbunker/sovereignbunker.env.cred - | head -3    # names ENCRYPTION_KEY=...
-#    (piped to /dev/null after check — don't leave it on disk)
-# 3. Reboot and confirm the stack comes back on its own:
+  /etc/sovereignbunker/sovereignbunker.env.cred - | cut -d= -f1
+# 3. No secret in any container's environment (names only):
+for c in $(sudo docker ps -q); do sudo docker inspect -f '{{.Name}}: {{range .Config.Env}}{{println .}}{{end}}' "$c" | cut -d= -f1; done
+# 4. Reboot and confirm the stack comes back on its own:
 sudo reboot
-# after reboot: systemctl is-active sovereignbunker && curl -fsS localhost:8080/ >/dev/null && echo OK
-# 4. No plaintext anywhere:
+# after reboot: systemctl is-active sovereignbunker && curl -fsS http://127.0.0.1:8080/ >/dev/null && echo OK
+# 5. No plaintext anywhere:
 sudo find / -xdev \( -path /proc -o -path /sys \) -prune -o -name '*.env' -print 2>/dev/null
 ```
 
 ## PCR policy (why no pin by default)
 
-Default seal is `host+tpm2` **without** PCR binding: survives kernel/firmware/bootloader updates,
-breaks on mainboard/TPM replacement or loss of the host key (`/var/lib/systemd/credential.secret`).
+Default seal is `host+tpm2` **without** PCR binding. The script passes `--tpm2-pcrs=` (empty)
+explicitly, because systemd 250–255 bind PCR 7 (Secure Boot policy) when the option is omitted.
+Unpinned, the seal survives kernel/firmware/bootloader updates and breaks on mainboard/TPM
+replacement or loss of the host key (`/var/lib/systemd/credential.secret`).
 Threat model: offline disk theft — defended either way.
 
-`--pcrs 0,7` additionally binds firmware-state and secure-boot-policy PCRs:
+`--pcrs 0+7` (`0,7` is accepted too) additionally binds firmware-state and secure-boot-policy PCRs:
 
 - Pro: disk image copied to a byte-identical clone won't unseal even on the same machine class.
-- Con: any firmware update, option ROM change or bootloader rebuild invalidates the seal → the
-  service fails closed at next boot until you re-enroll from the offline `.env`. Practice the
-  re-enrollment before enabling this in production.
+- Con: any firmware update, option ROM change, Secure Boot key change or bootloader rebuild
+  invalidates the seal → the service fails closed at next boot until you re-enroll from the
+  offline `.env`. Practice the re-enrollment before enabling this in production.
 
 ## Offline recovery kit
 
 The only irreplaceable material in this design is the AES key set (`ENCRYPTION_KEY` plus the
-optional `NSEC_ENCRYPTION_KEY` / `TOTP_ENCRYPTION_KEY`). Everything else is re-derivable:
-JWT/refresh secrets can be re-rolled (users re-login once), `POSTGRES_PASSWORD` is resettable via
-local trust-auth on the pgdata volume, sessions die silently (by design).
+optional `NSEC_ENCRYPTION_KEY` / `TOTP_ENCRYPTION_KEY`). Everything else can be re-created:
+JWT/refresh secrets can be re-rolled (users re-login once), the postgres role password can be
+reset on the intact `pgdata` volume (below), sessions die silently (by design).
 
-`deploy/export-recovery-kit.sh` extracts exactly those AES keys and age-encrypts them to one or
-more recipients:
+`deploy/export-recovery-kit.sh` age-encrypts the env to one or more recipients. By default it
+exports only the AES keys; `--full` exports the whole env file, which is **the simple path**:
+recovery is then one decrypt + enroll, nothing re-rolled, no database step.
 
 ```sh
-# one recipient (you, in your password manager's age key) ...
-deploy/export-recovery-kit.sh --env-file /opt/sovereignbunker/.env --out . --recipient age1YOUR-RECIPIENT-HERE...
-# ...or two independent custodians (any ONE can recover; each file copy is safe to hold separately):
+# the whole env (recommended unless you want the minimal kit) to one recipient ...
+deploy/export-recovery-kit.sh --full --env-file /opt/sovereignbunker/.env --out . --recipient age1YOUR-RECIPIENT-HERE...
+# ...or the AES keys only, to two independent custodians (any ONE can recover):
 deploy/export-recovery-kit.sh --out . --recipient age1alice... --recipient age1bob...
 ```
 
-Output: `sovereignbunker-recovery-<UTC>.age` containing only the unrecoverable keys.
-Verify before trusting it (with EACH recipient private key):
+The script parses the env with the unit's own parser and streams the result into `age` (no
+plaintext temp file). A file it cannot read exactly (a `${...}` reference, a multi-line value) is
+refused and no kit is written, so a kit that exists holds the literal values the unit uses.
+
+Output: `sovereignbunker-recovery-<UTC>.age`. Verify before trusting it (with EACH recipient
+private key; this prints the key names, not the values):
 
 ```sh
-age -d -i /path/to/recipient-key.txt sovereignbunker-recovery-<UTC>.age
+age -d -i /path/to/recipient-key.txt sovereignbunker-recovery-<UTC>.age | grep -v '^#' | cut -d= -f1
 ```
 
 Then store: (a) one copy of the `.age` next to each recipient's private key — password manager
 secure note, encrypted USB in a drawer, offline laptop; or (b) split custody with `ssss` if you
 prefer threshold shares (`ssss-split -t 2 -n 3` of the kit file, one share per custodian).
-The kit contains NO passwords and NO npubs — it is useless without your own private key.
-Re-export it whenever ENCRYPTION_KEY/purpose keys rotate.
-
-Also keep a full offline copy of the plaintext `.env` itself if you want the absolute simplest
-recovery (one-file restore, no cryptography at recovery time). The kit is the minimal-footprint
-version of the same insurance.
+The kit contains NO npubs and is useless without your own private key (a `--full` kit also holds the
+JWT secrets and the postgres password). Re-export it whenever any key in it rotates.
 
 ## Recovery runbook: TPM reset / host loss
 
-Scenario A — TPM reset/replaced, disk intact (most common):
+Work in a tmpfs directory so the recovered plaintext never touches disk:
 
 ```sh
-# on the same or a replacement host, with the repo checked out and .env restored from the kit/password manager:
-cd /opt/sovereignbunker
-sudo deploy/enroll-tpm.sh --shred     # re-enroll against the (new) TPM; byte-verified seal
+sudo install -d -m 0700 /run/sb-recover && cd /opt/sovereignbunker
+```
+
+**Scenario A — TPM reset/replaced, disk intact (most common), with a `--full` kit:**
+
+```sh
+age -d -i /path/to/recipient-key.txt sovereignbunker-recovery-<UTC>.age | sudo tee /run/sb-recover/sovereignbunker.env >/dev/null
+sudo chmod 0600 /run/sb-recover/sovereignbunker.env
+sudo deploy/enroll-tpm.sh --env-file /run/sb-recover/sovereignbunker.env --shred --yes
 sudo systemctl start sovereignbunker
 # unauthenticated probe — 401 means the API is up (route exists behind auth):
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/bunker/status)" = 401 && echo API-UP
@@ -145,39 +194,87 @@ test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/bunker/
 
 Postgres never left the pgdata volume — no data migration, no re-keying, zero row loss.
 
-Scenario B — disk lost/rebuilt, TPM irrelevant:
+**Scenario A with the AES-only kit.** The kit has no `JWT_SECRET`, `JWT_REFRESH_SECRET` or
+`POSTGRES_PASSWORD`, and the unit refuses to start without them. Re-create them, then set the
+postgres role to the new password (a new `POSTGRES_PASSWORD` alone does not change the password
+stored in an existing `pgdata`):
 
 ```sh
-# restore the age-encrypted dump into a fresh postgres, then re-enroll the AES keys:
-age -d -i /path/to/backup-age-key.txt /path/to/bunker46-<ts>.sql.age \
-  | psql -v ON_ERROR_STOP=1 "$NEW_DATABASE_URL"
-sudo deploy/enroll-tpm.sh --shred
+# 1. The env: AES keys from the kit, fresh JWT secrets and postgres password, your settings.
+age -d -i /path/to/recipient-key.txt sovereignbunker-recovery-<UTC>.age | sudo tee /run/sb-recover/sovereignbunker.env >/dev/null
+sudo deploy/make-secrets.sh --write-env /run/sb-recover/new.env
+sudo sh -c "grep -v '^ENCRYPTION_KEY=' /run/sb-recover/new.env >> /run/sb-recover/sovereignbunker.env && shred -u /run/sb-recover/new.env"
+sudo chmod 0600 /run/sb-recover/sovereignbunker.env
+sudoedit /run/sb-recover/sovereignbunker.env   # add CORS_ORIGINS, WEBAUTHN_*, PUBLIC_BASE_URL, ALLOW_REGISTRATION=false, ...
+
+# 2. Start ONLY the database, with the new secret files (on tmpfs), and set the role password over
+#    the container's local socket (trusted there). The password is read from the mounted file
+#    inside the container: never on a command line, never in shell history.
+sudo deploy/make-secrets.sh --dir /run/sb-recover/secrets --from-env /run/sb-recover/sovereignbunker.env
+sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+  -f docker-compose.yml -f deploy/compose.systemd.yml up -d db
+sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+  -f docker-compose.yml -f deploy/compose.systemd.yml exec -T db sh -s <<'SH'
+pw="$(cat /run/secrets/db_password)"
+case "$pw" in *"'"* | '') echo "unexpected password file" >&2; exit 1 ;; esac
+printf "ALTER ROLE bunker46 PASSWORD '%s';\n" "$pw" | psql -v ON_ERROR_STOP=1 -U bunker46 -d bunker46
+SH
+sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+  -f docker-compose.yml -f deploy/compose.systemd.yml down
+sudo shred -u /run/sb-recover/secrets/*
+
+# 3. Seal and start as in Scenario A.
+sudo deploy/enroll-tpm.sh --env-file /run/sb-recover/sovereignbunker.env --shred --yes
 sudo systemctl start sovereignbunker
 ```
 
-Scenario C — TPM reset AND offline AES keys lost: **unrecoverable.** Every stored nsec/TOTP
+Every user logs in again (the JWT secrets changed). Export a new kit afterwards.
+
+**Scenario B — disk lost/rebuilt, TPM irrelevant:** build the env as in Scenario A (from a `--full`
+kit, or step 1 above), start only the database as in step 2 (on a fresh volume Postgres takes the
+new password at initialisation, so skip the `ALTER ROLE`), and restore the latest dump into it:
+
+```sh
+age -d -i /path/to/backup-age-key.txt /path/to/bunker46-<ts>.sql.age \
+  | sudo SB_SECRETS_DIR=/run/sb-recover/secrets docker compose --env-file /dev/null \
+      -f docker-compose.yml -f deploy/compose.systemd.yml exec -T db psql -v ON_ERROR_STOP=1 -U bunker46 -d bunker46
+```
+
+then `down`, shred `/run/sb-recover/secrets/*`, enroll and start as in Scenario A.
+
+**Scenario C — TPM reset AND offline AES keys lost: unrecoverable.** Every stored nsec/TOTP
 ciphertext is permanently unreadable. Backups do not help (same ciphertexts). This is the one
 scenario the whole design exists to make impossible — hence the mandatory offline kit above.
 
-| Failure                                                    | Symptom                                    | Recovery                                                               |
-| ---------------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------- |
-| `.env`/`.cred` lost, TPM intact                            | service fails at start, nothing else works | offline kit → `enroll-tpm.sh --shred` → `systemctl start` (Scenario A) |
-| TPM reset/cleared/replaced (disk intact)                   | `systemd-creds` unseal error in journal    | Scenario A                                                             |
-| Firmware update with `--pcrs` in use                       | same                                       | Scenario A (re-enroll after firmware update)                           |
-| `/var/lib/systemd/credential.secret` wiped (host key loss) | same                                       | Scenario A                                                             |
-| Disk lost + kit available                                  | fresh host                                 | Scenario B (offline kit + backup age key + latest dump)                |
-| Disk lost + kit lost                                       | fresh host, bricked data                   | none — restore from users' own nsec re-imports                         |
-| Accidental `systemctl stop`                                | stack down                                 | `systemctl start sovereignbunker` — the seal is unaffected             |
+| Failure                                                    | Symptom                                    | Recovery                                                   |
+| ---------------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------- |
+| `.env`/`.cred` lost, TPM intact                            | service fails at start, nothing else works | offline kit → Scenario A                                   |
+| TPM reset/cleared/replaced (disk intact)                   | `systemd-creds` unseal error in journal    | Scenario A                                                 |
+| Firmware update with `--pcrs` in use                       | same                                       | Scenario A (re-enroll after firmware update)               |
+| `/var/lib/systemd/credential.secret` wiped (host key loss) | same                                       | Scenario A                                                 |
+| Disk lost + kit available                                  | fresh host                                 | Scenario B (offline kit + backup age key + latest dump)    |
+| Disk lost + kit lost                                       | fresh host, bricked data                   | none — restore from users' own nsec re-imports             |
+| Accidental `systemctl stop`                                | stack down                                 | `systemctl start sovereignbunker` — the seal is unaffected |
+
+## Backups under the unit
+
+`scripts/backup-db.sh` runs `docker compose exec -T db pg_dump ...` and needs no secret in its
+environment (the dump runs over the container's local socket). Schedule it as in `docs/BACKUP.md`.
 
 ## Rotating the credential
 
-- **Same secrets, new seal** (e.g. after a scare): re-run `sudo deploy/enroll-tpm.sh` — it
-  overwrites the `.cred`, verify output is byte-exact, restart the unit.
+- **Same secrets, new seal** (e.g. after a scare): re-run `sudo deploy/enroll-tpm.sh` — it replaces
+  the `.cred` only after the new one verifies byte-exact; restart the unit.
 - **Rotating `ENCRYPTION_KEY` itself**: different procedure — see the dual-key window in
   `docs/KEY-MANAGEMENT.md`; do **not** just swap the value in the env file.
 - **Rotating `JWT_SECRET`/`JWT_REFRESH_SECRET`**: swap values, re-enroll, restart — existing
   sessions all invalidate (users re-login once). No data migration needed.
+- **Rotating `POSTGRES_PASSWORD`**: swap the value, then set the role password as in step 2 of
+  "Scenario A with the AES-only kit", re-enroll, restart.
 
 ## Removing the mechanism
 
-`sudo systemctl disable --now sovereignbunker.service && sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && systemctl daemon-reload`, then go back to a plain `.env` deploy. (Deleting the `.cred` is permanent for the sealed copy — make sure the offline `.env` exists first.)
+`sudo systemctl disable --now sovereignbunker.service && sudo rm /etc/systemd/system/sovereignbunker.service /etc/sovereignbunker/sovereignbunker.env.cred && systemctl daemon-reload`,
+then go back to a plain Compose deploy (`sudo deploy/make-secrets.sh --from-env <your offline .env>`
+writes `./secrets`). (Deleting the `.cred` is permanent for the sealed copy — make sure the offline
+`.env` exists first.)

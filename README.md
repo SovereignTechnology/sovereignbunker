@@ -143,54 +143,90 @@ pnpm lint:security
 ### Production (Docker)
 
 `docker-compose.yml` is the production example. It is **secure by default**: it has no fallback
-secrets and does not publish the database/Redis ports to the host, so it will refuse to start until
-you provide strong secrets.
+secrets, does not publish the database/Redis ports to the host, publishes the web UI on loopback
+only, and keeps every secret **out of the container environment**. Docker stores a container's
+environment in its config on disk (`config.v2.json`), so secrets are mounted as files instead
+(Compose `secrets:`, read at `/run/secrets/<name>`): the server's entrypoint reads each
+`<VAR>_FILE` into `<VAR>`, and Postgres reads `POSTGRES_PASSWORD_FILE`.
 
 ```bash
-# 1. Generate strong secrets and write them to a .env next to docker-compose.yml
-cat > .env <<EOF
-JWT_SECRET=$(openssl rand -base64 48)
-JWT_REFRESH_SECRET=$(openssl rand -base64 48)
-ENCRYPTION_KEY=$(openssl rand -base64 48)
-# Set these to your real public origin:
+# 1. Generate the secrets as files in ./secrets (as root: they are chowned for the containers'
+#    users, uid 1001 for the server and root for Postgres; prints file names only, never values,
+#    and refuses to overwrite anything). --with-purpose-keys also creates the optional
+#    NSEC_/TOTP_ENCRYPTION_KEY; without it those files are empty, which means unset.
+sudo deploy/make-secrets.sh
+
+# 2. Non-secret settings go in a .env next to docker-compose.yml (no secrets in it):
+cat > .env <<'EOF'
 CORS_ORIGINS=https://bunker.example.com
 WEBAUTHN_RP_ID=bunker.example.com
 WEBAUTHN_ORIGIN=https://bunker.example.com
 PUBLIC_BASE_URL=https://bunker.example.com
+ALLOW_REGISTRATION=false
 EOF
 
-# 2. Build and run all services
-docker compose up --build
+# 3. Build and run all services. The web UI listens on 127.0.0.1:8080 only (WEB_BIND).
+#    ./secrets is root-only (0700), so run Compose as root.
+sudo docker compose up --build -d
 
-# 3. Access the application (front it with TLS via your reverse proxy)
-open http://localhost:8080
+# 4. Register YOUR account now, over loopback, before anyone else can reach the instance:
+#    on the host itself, or from your machine through an ssh tunnel, then open http://localhost:8080
+ssh -L 8080:127.0.0.1:8080 you@your-server
+#    (register with a password; add passkeys after step 5, once you use the real origin)
+
+# 5. Expose it: point your TLS reverse proxy at 127.0.0.1:8080 (proxy on the same host, nothing
+#    else to change), or, for a proxy on another machine, set WEB_BIND=0.0.0.0 (or the LAN
+#    address) in .env and re-run `sudo docker compose up -d`.
 ```
 
 > ⚠️ `ENCRYPTION_KEY` protects the stored Nostr private keys. If you lose or change it, existing
-> encrypted keys can no longer be decrypted. Back it up and rotate deliberately.
+> encrypted keys can no longer be decrypted. Back up `secrets/encryption_key` (and any purpose
+> keys) offline and rotate deliberately (`docs/KEY-MANAGEMENT.md`).
 >
 > ⚠️ **The first account to register owns the instance.** There is no bootstrap token and no setup
 > wizard: whoever completes registration first becomes the operator, and until that account exists
-> anyone who can reach the instance can claim it. Register your account **immediately after the first
-> `docker compose up`, before the port is reachable by anyone else** — and keep
-> `ALLOW_REGISTRATION=false` (the default) so no one else gets in afterwards. If the instance is
-> already exposed and unclaimed, take it offline, register, then re-expose.
+> anyone who can reach the instance can claim it. That is why the web port is on loopback by
+> default: register (step 4) **before** you expose it (step 5). If the instance is already exposed
+> and unclaimed, take it offline, register, then re-expose. Then keep registration closed:
+> `docker-compose.yml` defaults `ALLOW_REGISTRATION` to `false`, but a server started any other way
+> (`pnpm`, your own unit or image) **allows open sign-ups unless `ALLOW_REGISTRATION=false` is set**,
+> so set it explicitly for a single-user instance.
+
+**Upgrading an existing Compose deployment (breaking change: secrets moved to files).**
+`docker-compose.yml` no longer reads `POSTGRES_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`,
+`ENCRYPTION_KEY`, `NSEC_ENCRYPTION_KEY` or `TOTP_ENCRYPTION_KEY` from `.env`; without the files,
+`docker compose up` stops because the secret files are missing. Move the values into files, keeping
+them **exactly the same** (a new `ENCRYPTION_KEY` makes every stored key unreadable, and the
+existing `pgdata` volume keeps the password it was initialised with, so `db_password` must be that
+value):
+
+```bash
+sudo deploy/make-secrets.sh --from-env .env   # copies the secret values from .env into ./secrets
+# Now delete those secret lines from .env. Then recreate the containers, so the old ones (whose
+# stored config holds the secrets as environment values) are removed. Plain `down` keeps the
+# database volume; never add -v here.
+sudo docker compose down
+sudo docker compose up --build -d
+```
+
+`--from-env` reads `.env` with Compose's dotenv rules (and refuses `${...}` references or multi-line
+values rather than guessing); a `DATABASE_URL` line in `.env` is ignored, as it always was by
+`docker-compose.yml`. Deleted container config may linger in free blocks of an unencrypted disk.
 
 **Production deployment checklist:**
 
-- [ ] Strong, unique `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY` (not the dev placeholders — the server refuses to start with them when `NODE_ENV=production`)
+- [ ] Secrets created as files with `sudo deploy/make-secrets.sh` (strong random values; the server refuses the dev placeholders when `NODE_ENV=production`), or unsealed from the TPM at service start — `deploy/enroll-tpm.sh` + `docs/TPM-DEPLOY.md` (recommended for dedicated hosts). Never as environment values.
 - [ ] TLS terminated by a reverse proxy (Caddy/Nginx); only the web/proxy entrypoint is exposed publicly
-- [ ] `TRUST_PROXY=true` set **only** when the app is reachable solely through that trusted proxy (it is not set by `docker-compose.yml`; without it every caller behind the proxy shares one throttle bucket)
+- [ ] `TRUST_PROXY=true` set **only** when the app is reachable solely through that trusted proxy (empty, i.e. false, by default; without it every caller behind the proxy shares one throttle bucket)
 - [ ] `CORS_ORIGINS`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN` set to your real public origin
 - [ ] `PUBLIC_BASE_URL` set to that same public origin (https) if any connection uses ask mode (otherwise ask mode is unavailable and such requests are refused at once)
-- [ ] **First account registered before the instance is reachable by anyone else** — first registration wins ownership; there is no bootstrap token (see the warning above)
-- [ ] `ALLOW_REGISTRATION` left disabled (default) unless you intend open sign-ups; the first account can still be created on first run
-- [ ] Secrets unsealed from TPM at service start instead of a plaintext `.env` — `deploy/enroll-tpm.sh` + `docs/TPM-DEPLOY.md` (recommended for dedicated hosts)
+- [ ] **First account registered over loopback before the instance is reachable by anyone else** — first registration wins ownership; there is no bootstrap token (see the warning above); only then `WEB_BIND` or the proxy opened
+- [ ] `ALLOW_REGISTRATION=false` set explicitly unless you intend open sign-ups (Compose defaults it to `false`; any other way of running the server defaults to open registration)
 - [ ] Postgres/Redis not published to the host (default) — reachable only over the internal Docker network
 - [ ] Encrypted database backups via `scripts/backup-db.sh` with a restore drill done (see `docs/BACKUP.md`); key custody plan for `ENCRYPTION_KEY` noted (see `docs/KEY-MANAGEMENT.md`)
-- [ ] `POSTGRES_PASSWORD` set (required by `docker-compose.yml`; the old `bunker46`/`bunker46` default is gone — existing volumes keep working if you set it to the current password)
+- [ ] After upgrading from env-var secrets: `docker compose down` run once, so no old container keeps them in its stored config
 
-When running behind a reverse proxy (e.g. Caddy, Nginx), set `TRUST_PROXY=true` (or `1` / `yes`) in the server environment so that session IPs and throttling use the client IP from `X-Forwarded-For` / `X-Real-IP`. Only enable this when the app is only reachable through a trusted proxy. It defaults to `false` and `docker-compose.yml` does not set it, so behind a proxy without it **every caller shares the proxy's address and one rate-limit bucket**: one noisy client can then lock everyone else out of the login and other throttled routes. The server logs a warning at startup when `PUBLIC_BASE_URL` is set and `TRUST_PROXY` is not.
+When running behind a reverse proxy (e.g. Caddy, Nginx), set `TRUST_PROXY=true` (or `1` / `yes`) in the server environment so that session IPs and throttling use the client IP from `X-Forwarded-For` / `X-Real-IP`. Only enable this when the app is only reachable through a trusted proxy. It defaults to `false` (`docker-compose.yml` passes it through, empty unless you set it), so behind a proxy without it **every caller shares the proxy's address and one rate-limit bucket**: one noisy client can then lock everyone else out of the login and other throttled routes. The server logs a warning at startup when `PUBLIC_BASE_URL` is set and `TRUST_PROXY` is not.
 
 ## NIP-46 Implementation
 

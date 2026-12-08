@@ -236,3 +236,31 @@ jobs:
         env:
           CI: true
           E2E_USE_PREVIEW: '1'
+
+  # Deploy tooling: shellcheck, the shell unit tests, and the real Compose stack started the way the
+  # TPM unit starts it (deploy/run-compose.sh, with temp dirs standing in for systemd's credential and
+  # runtime directories). Asserts no secret reaches a container's environment or Docker's on-disk
+  # state, the web port is loopback-only, and an encrypted backup runs with no secret in its env.
+  # All secrets are generated per run and thrown away; no repository secrets are used.
+  compose-smoke:
+    name: Deploy scripts & Compose smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install age
+        run: sudo apt-get update -y && sudo apt-get install -y --no-install-recommends age
+
+      - name: Shellcheck
+        run: shellcheck -x deploy/*.sh deploy/test/*.sh scripts/*.sh apps/server/docker-entrypoint.sh apps/server/docker-file-env.sh
+
+      - name: Shell unit tests (parser, file-env, make-secrets, run-compose, enroll-tpm, recovery kit)
+        run: sudo bash deploy/test/run-tests.sh
+
+      - name: Compose smoke (the TPM unit's path, without a TPM)
+        run: sudo bash deploy/test/compose-smoke.sh

@@ -7,11 +7,17 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/sovereignbunker
-Environment=COMPOSE_FILE=/opt/sovereignbunker/docker-compose.yml
-# The plaintext .env never touches disk at runtime: systemd unseals
-# /etc/sovereignbunker/sovereignbunker.env.cred with the host TPM (host+tpm2)
-# into a root-only tmpfs and points the wrapper at it via $CREDENTIALS_DIRECTORY.
+# The plaintext env never touches disk at runtime: systemd unseals
+# /etc/sovereignbunker/sovereignbunker.env.cred with the host TPM (host+tpm2) into a root-only
+# credentials directory and points the wrapper at it via $CREDENTIALS_DIRECTORY.
 LoadCredentialEncrypted=sovereignbunker.env:/etc/sovereignbunker/sovereignbunker.env.cred
+# tmpfs directory for the per-secret files the containers mount (/run/sovereignbunker, root 0700;
+# systemd removes it when the unit stops). Secrets never go into a container's environment.
+RuntimeDirectory=sovereignbunker
+RuntimeDirectoryMode=0700
+UMask=0077
+# Foreground `up --abort-on-container-exit`; the containers have restart: "no"
+# (deploy/compose.systemd.yml), so this unit, and only this unit, restarts the stack.
 ExecStart=/opt/sovereignbunker/deploy/run-compose.sh up
 ExecStop=/opt/sovereignbunker/deploy/run-compose.sh stop
 Restart=always
