@@ -362,6 +362,7 @@ chmod -R go-w "$T/tree"
 cat >"$T/sbin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1-}" = --version ]; then echo "systemd ${STUB_SYSTEMD_VERSION:-252} (${STUB_SYSTEMD_VERSION:-252}.1-1)"; exit 0; fi
+[ -z "${STUB_LOG-}" ] || printf '%s\n' "$*" >>"$STUB_LOG.systemctl"
 exit 0
 STUB
 cat >"$T/sbin/systemd-creds" <<'STUB'
@@ -527,12 +528,21 @@ tc "$T/back sp" >"$T/backsp.out" 2>&1
 mkdir -p "$T/sudostub"
 printf '#!/usr/bin/env bash\nexec "$@"\n' >"$T/sudostub/sudo"
 chmod +x "$T/sudostub/sudo"
-step2="$(sed -n 's/^  \(sudo systemctl disable .*\)$/\1/p' "$T/backsp.out")"
-rm -f "$T/stub.args" "$T/stub.cwd"
+step2="$(sed -n 's/^  \(cd .* && sudo systemctl disable .*\)$/\1/p' "$T/backsp.out")"
+check "to-compose: step-2 command changes directory before it touches the unit" \
+  bash -c 'case "$1" in "cd "*" && sudo systemctl disable --now sovereignbunker.service && sudo docker compose "*) ;; *) exit 1 ;; esac' _ "$step2"
+rm -f "$T/stub.args" "$T/stub.cwd" "$T/stub.systemctl"
 (cd / && env PATH="$T/sudostub:$T/bin:$T/sbin:$PATH" STUB_LOG="$T/stub" bash -c "$step2") >/dev/null 2>&1
 check "to-compose: step-2 command for a path with a space runs Compose in that checkout" \
   test "$(cat "$T/stub.cwd" 2>/dev/null)|$(tr '\n' ' ' <"$T/stub.args" 2>/dev/null)" = \
   "$T/back sp|compose -p old_proj -f docker-compose.yml up --build -d "
+# the same command when the checkout is gone: the failed cd must stop it before systemctl and Compose
+mv "$T/back sp" "$T/back sp.moved"
+rm -f "$T/stub.args" "$T/stub.cwd" "$T/stub.systemctl"
+(cd / && env PATH="$T/sudostub:$T/bin:$T/sbin:$PATH" STUB_LOG="$T/stub" bash -c "$step2") >/dev/null 2>&1
+check "to-compose: step-2 command with a missing checkout stops before the unit and Compose" \
+  test ! -e "$T/stub.systemctl" -a ! -e "$T/stub.args"
+mv "$T/back sp.moved" "$T/back sp"
 
 # leftovers of a killed run are reported
 newco back7

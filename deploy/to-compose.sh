@@ -132,5 +132,6 @@ trap - EXIT
 
 echo "converted: $SECRETS (every secret key, purpose keys included) and $ENVF (${#KEEP[@]} settings + COMPOSE_PROJECT_NAME=$PROJECT)"
 echo "step 2 (stops the unit, starts plain Compose on the same project and volume):"
-# -f: never a COMPOSE_FILE from anywhere else; %q: a checkout path with spaces stays one argument.
-echo "  sudo systemctl disable --now sovereignbunker.service && cd $(printf %q "$SB_ROOT") && sudo docker compose -p $PROJECT -f docker-compose.yml up --build -d"
+# cd first: a failed cd must stop it before the unit does. -f: never a COMPOSE_FILE from anywhere else;
+# %q: a checkout path with spaces stays one argument.
+echo "  cd $(printf %q "$SB_ROOT") && sudo systemctl disable --now sovereignbunker.service && sudo docker compose -p $PROJECT -f docker-compose.yml up --build -d"

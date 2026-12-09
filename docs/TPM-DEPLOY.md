@@ -411,9 +411,12 @@ converted`, the conversion finished before the kill: nothing needs removing. It 
 before printing the step-2 command; build it from the project name the run wrote into `.env`:
 
 ```sh
-cd /opt/sovereignbunker
-P=$(sudo sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env); echo "project: $P"   # must print a non-empty name
-sudo systemctl disable --now sovereignbunker.service && sudo docker compose -p "$P" -f docker-compose.yml up --build -d
+# Use the checkout the unit runs from. Each step must succeed before the unit is touched:
+# a failed cd or an empty project name stops it with the unit still running.
+cd /opt/sovereignbunker &&
+  P=$(sudo sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env) && [ -n "$P" ] && echo "project: $P" &&
+  sudo systemctl disable --now sovereignbunker.service &&
+  sudo docker compose -p "$P" -f docker-compose.yml up --build -d
 ```
 
 That is exactly the command step 1 prints; run it in place of step 2.
@@ -430,7 +433,7 @@ starts plain Compose with `-p <the unit's project>`, so it uses the same databas
 `-f docker-compose.yml`, the production file:
 
 ```sh
-sudo systemctl disable --now sovereignbunker.service && cd /opt/sovereignbunker && sudo docker compose -p <project> -f docker-compose.yml up --build -d
+cd /opt/sovereignbunker && sudo systemctl disable --now sovereignbunker.service && sudo docker compose -p <project> -f docker-compose.yml up --build -d
 ```
 
 Log in and check that your keys are listed.
