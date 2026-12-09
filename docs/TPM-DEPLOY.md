@@ -407,8 +407,16 @@ sudo sh -c '
 ```
 
 If both `./secrets` and `./.env` exist and `.env` starts with `# SovereignBunker settings,
-converted`, the conversion finished before the kill: nothing needs removing, and step 2 below is
-the next step.
+converted`, the conversion finished before the kill: nothing needs removing. It may have died
+before printing the step-2 command; build it from the project name the run wrote into `.env`:
+
+```sh
+cd /opt/sovereignbunker
+P=$(sudo sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env); echo "project: $P"   # must print a non-empty name
+sudo systemctl disable --now sovereignbunker.service && sudo docker compose -p "$P" -f docker-compose.yml up --build -d
+```
+
+That is exactly the command step 1 prints; run it in place of step 2.
 
 **Step 1.**
 
@@ -417,7 +425,7 @@ cd /opt/sovereignbunker
 sudo deploy/to-compose.sh        # prints "converted: ..." and the exact step-2 command
 ```
 
-**Step 2.** Only after step 1 printed `converted`: run the command it printed. It stops the unit and
+**Step 2.** Only after step 1 printed `converted` (or after a killed run finished, above): run the command it printed. It stops the unit and
 starts plain Compose with `-p <the unit's project>`, so it uses the same database volume, and with
 `-f docker-compose.yml`, the production file:
 
