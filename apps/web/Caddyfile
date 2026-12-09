@@ -5,6 +5,9 @@
 {
 	servers {
 		trusted_proxies static private_ranges
+		# Right-most untrusted entry, not the left-most: a client behind a trusted proxy that APPENDS to
+		# X-Forwarded-For could otherwise put any address in front of its own.
+		trusted_proxies_strict
 	}
 }
 
@@ -28,10 +31,11 @@
 	route {
 		reverse_proxy /api* server:3000 {
 			# Resolved by the trusted_proxies rules above: {client_ip} is the peer's socket
-			# address for direct connections, and the left-most untrusted X-Forwarded-For entry
+			# address for direct connections, and the right-most untrusted X-Forwarded-For entry
 			# when the peer is a trusted private-range proxy. Never the raw client header.
-			header_up X-Forwarded-For {http.request.client_ip}
-			header_up X-Real-IP {http.request.client_ip}
+			# ({http.request.client_ip} is not a Caddy placeholder: it was sent as literal text.)
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Real-IP {client_ip}
 			header_up X-Forwarded-Proto {http.request.scheme}
 		}
 		try_files {path} /index.html
