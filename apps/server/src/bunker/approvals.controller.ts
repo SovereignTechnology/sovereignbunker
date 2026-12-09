@@ -32,10 +32,11 @@ type AuthReq = FastifyRequest & { user: { sub: string } };
 /** A token is base64url of 24 random bytes; anything else cannot match and is refused up front. */
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{16,64}$/;
 
-// Both named throttlers apply to every route, so both are set. Decisions are rare, so they get a much
-// lower ceiling than reading one request.
-const READ_LIMIT = { default: { limit: 120, ttl: 60_000 }, auth: { limit: 120, ttl: 60_000 } };
-const DECIDE_LIMIT = { default: { limit: 30, ttl: 60_000 }, auth: { limit: 30, ttl: 60_000 } };
+// Only the `default` throttler applies here: the strict `auth` one runs on credential-checking routes
+// only (common/throttle/throttlers.ts). Decisions are rare, so they get a much lower ceiling than
+// reading one request.
+const READ_LIMIT = { default: { limit: 120, ttl: 60_000 } };
+const DECIDE_LIMIT = { default: { limit: 30, ttl: 60_000 } };
 
 /**
  * The operator's side of hold-and-ask: see the requests being held and decide them. The link a

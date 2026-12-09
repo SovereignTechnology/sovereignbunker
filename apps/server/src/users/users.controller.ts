@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { TotpVerifiedGuard } from '../auth/guards/totp-verified.guard.js';
 import { UsersService } from './users.service.js';
+import { AuthThrottle } from '../common/throttle/throttlers.js';
 import type { UserProfileDto, UserSettingsDto } from '@bunker46/shared-types';
 import type { FastifyRequest } from 'fastify';
 
@@ -29,6 +30,7 @@ export class UsersController {
   }
 
   @Patch('me/password')
+  @AuthThrottle()
   @HttpCode(HttpStatus.OK)
   async changePassword(
     @Req() req: FastifyRequest & { user: { sub: string; sessionId?: string } },
