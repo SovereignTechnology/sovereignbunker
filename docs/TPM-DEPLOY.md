@@ -388,6 +388,28 @@ sudo sh -c '
   done'
 ```
 
+A kill in the moment between the two final renames also leaves `./secrets` itself, with no
+`.env` beside it, and a retry refuses that `./secrets`. The script never starts when `./secrets`
+already exists, so a `./secrets` found together with a leftover `.env.tmp.*` and no `.env` was
+written by the interrupted run. Run this check **before** the cleanup above (it removes the
+`.env.tmp.*` it looks for). It shreds `./secrets` only in that case and leaves any other
+`./secrets` alone:
+
+```sh
+cd /opt/sovereignbunker
+sudo sh -c '
+  set -- ./.env.tmp.*
+  if [ -d ./secrets ] && [ ! -L ./secrets ] && [ ! -e ./.env ] && [ -f "$1" ]; then
+    find ./secrets -type f -exec shred -f -u -- {} + && rm -rf -- ./secrets || echo "could not clean ./secrets" >&2
+  else
+    echo "./secrets was not written by an interrupted run: left alone"
+  fi'
+```
+
+If both `./secrets` and `./.env` exist and `.env` starts with `# SovereignBunker settings,
+converted`, the conversion finished before the kill: nothing needs removing, and step 2 below is
+the next step.
+
 **Step 1.**
 
 ```sh
