@@ -1,0 +1,36 @@
+[Unit]
+Description=SovereignBunker (Docker Compose stack, TPM-sealed credentials)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+# A failed unseal (or a crash loop) must not retry forever: after 5 failed starts in 10 minutes the
+# unit stays failed until `systemctl reset-failed sovereignbunker` (journalctl -u sovereignbunker).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sovereignbunker
+# The plaintext env never touches disk at runtime: systemd unseals
+# /etc/sovereignbunker/sovereignbunker.env.cred with the host TPM (host+tpm2) into a root-only
+# credentials directory and points the wrapper at it via $CREDENTIALS_DIRECTORY.
+LoadCredentialEncrypted=sovereignbunker.env:/etc/sovereignbunker/sovereignbunker.env.cred
+# tmpfs directory for the per-secret files the containers mount (/run/sovereignbunker, root 0700;
+# systemd removes it when the unit stops). Secrets never go into a container's environment.
+RuntimeDirectory=sovereignbunker
+RuntimeDirectoryMode=0700
+UMask=0077
+# Foreground `up --abort-on-container-exit`; the containers have restart: "no"
+# (deploy/compose.systemd.yml), so this unit, and only this unit, restarts the stack.
+ExecStart=/opt/sovereignbunker/deploy/run-compose.sh up
+ExecStop=/opt/sovereignbunker/deploy/run-compose.sh stop
+# Remove the stopped containers too (never the volumes): each start recreates them from the
+# credential. "-": a failure here (e.g. the credential never unsealed) does not fail the stop.
+ExecStopPost=-/opt/sovereignbunker/deploy/run-compose.sh down
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

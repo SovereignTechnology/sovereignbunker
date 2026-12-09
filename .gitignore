@@ -20,3 +20,4 @@ blob-report/
 */server-rs/*
 */nip44*
 /backups/
+/secrets/

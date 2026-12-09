@@ -4,10 +4,13 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: bunker46
-      # First deploy: set POSTGRES_PASSWORD before `up`. On an existing volume the password in the
-      # database was set at first init — keep POSTGRES_PASSWORD equal to it (or ALTER USER in SQL).
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}
+      # Read from a file, never from the environment (Docker stores a container's environment on
+      # disk). Only used when pgdata is first initialised: on an existing volume the password in the
+      # database stays what it was, so the db_password file must hold that same value.
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
       POSTGRES_DB: bunker46
+    secrets:
+      - db_password
     volumes:
       - pgdata:/var/lib/postgresql/data
     # Not published to the host: the server reaches Postgres over the internal Docker network
@@ -41,14 +44,19 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOST: 0.0.0.0
-      DATABASE_URL: postgresql://bunker46:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}@db:5432/bunker46
-      # Secrets have NO defaults on purpose: the server fails to start unless you provide strong
-      # values (e.g. in a .env file next to this compose). Generate with `openssl rand -base64 48`.
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to a strong random value (openssl rand -base64 48)}
+      # Secrets are files, never environment values: Docker persists a container's environment in
+      # its config on disk. The entrypoint reads each <VAR>_FILE into <VAR> before the server starts.
+      # Create the files once with `sudo deploy/make-secrets.sh` (see README); under the TPM unit,
+      # deploy/run-compose.sh writes them to tmpfs from the sealed credential. An empty file leaves
+      # that variable unset (used for the optional purpose keys).
+      DATABASE_URL_FILE: /run/secrets/database_url
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      JWT_REFRESH_SECRET_FILE: /run/secrets/jwt_refresh_secret
+      ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+      NSEC_ENCRYPTION_KEY_FILE: /run/secrets/nsec_encryption_key
+      TOTP_ENCRYPTION_KEY_FILE: /run/secrets/totp_encryption_key
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set JWT_REFRESH_SECRET to a strong random value}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY to a strong random value (openssl rand -base64 48)}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       # Defaults to Secure refresh cookies in production. Set COOKIE_SECURE=false when serving over
       # plain HTTP on a trusted network (e.g. http://host:8080), otherwise the browser drops the Secure
@@ -62,12 +70,23 @@ services:
       # Public sign-ups disabled by default in production; the very first account can still be
       # created (first-run bootstrap). Set ALLOW_REGISTRATION=true to allow open registration.
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      # true only when the app is reachable solely through a trusted reverse proxy (README). Empty = false.
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # true to allow relays on private/LAN/tailnet addresses (SSRF guard opt-out). Empty = false.
+      ALLOW_PRIVATE_RELAYS: ${ALLOW_PRIVATE_RELAYS:-}
       # Comma-separated wss:// relay URLs when none are stored in DB; omit for built-in defaults
       NOSTR_DEFAULT_RELAYS: ${NOSTR_DEFAULT_RELAYS:-}
       # Hold and ask: public origin of the web UI (links in auth_url replies) and how long a held
       # request waits for the operator. Empty = unset / default.
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       ASK_APPROVAL_TTL_MS: ${ASK_APPROVAL_TTL_MS:-}
+    secrets:
+      - database_url
+      - jwt_secret
+      - jwt_refresh_secret
+      - encryption_key
+      - nsec_encryption_key
+      - totp_encryption_key
     depends_on:
       db:
         condition: service_healthy
@@ -79,10 +98,34 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+    # Loopback by default: the FIRST account to register owns the instance, so register over
+    # loopback (or an ssh tunnel) before anyone else can reach it. A reverse proxy on this host
+    # needs nothing more; set WEB_BIND=0.0.0.0 (or a LAN address) only to publish it directly.
     ports:
-      - "8080:8080"
+      - "${WEB_BIND:-127.0.0.1}:8080:8080"
     depends_on:
       - server
 
 volumes:
   pgdata:
+
+# File-backed secrets, mounted read-only at /run/secrets/<name>. Outside swarm these are bind
+# mounts: Compose ignores uid/gid/mode, so the HOST file's owner/mode is what the container sees.
+# deploy/make-secrets.sh sets them (server files: uid 1001, the image's `bunker` user; db_password:
+# root, read by the postgres entrypoint before it drops privileges). SB_SECRETS_DIR moves the
+# directory (the TPM unit points it at tmpfs).
+secrets:
+  db_password:
+    file: ${SB_SECRETS_DIR:-./secrets}/db_password
+  database_url:
+    file: ${SB_SECRETS_DIR:-./secrets}/database_url
+  jwt_secret:
+    file: ${SB_SECRETS_DIR:-./secrets}/jwt_secret
+  jwt_refresh_secret:
+    file: ${SB_SECRETS_DIR:-./secrets}/jwt_refresh_secret
+  encryption_key:
+    file: ${SB_SECRETS_DIR:-./secrets}/encryption_key
+  nsec_encryption_key:
+    file: ${SB_SECRETS_DIR:-./secrets}/nsec_encryption_key
+  totp_encryption_key:
+    file: ${SB_SECRETS_DIR:-./secrets}/totp_encryption_key

@@ -1,0 +1,15 @@
+# Override used by deploy/run-compose.sh under sovereignbunker.service (TPM-sealed secrets).
+#
+# The unit owns startup: Docker must not restart these containers by itself (after a power loss
+# dockerd would start them from their saved config before the unit, bypassing the credential
+# gate). run-compose.sh runs `up --abort-on-container-exit` in the foreground, so a container that
+# dies stops the stack and systemd's Restart= brings all of it back through the credential path.
+services:
+  db:
+    restart: 'no'
+  redis:
+    restart: 'no'
+  server:
+    restart: 'no'
+  web:
+    restart: 'no'

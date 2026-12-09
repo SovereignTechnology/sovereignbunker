@@ -1,0 +1,9 @@
+# Never send secrets or local state into an image build context (the Dockerfiles `COPY . .`), at
+# any depth. No build needs .env.example either. node_modules too: the images install their own
+# (deps stage, --frozen-lockfile), and enroll-tpm.sh's ownership check skips it for that reason.
+**/secrets
+**/.env*
+**/backups
+**/*.age
+**/*.cred
+**/node_modules
