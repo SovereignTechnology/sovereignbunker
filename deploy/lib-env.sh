@@ -328,6 +328,21 @@ sb_guarded_diff() {
   return "$bad"
 }
 
+# sb_unit_ignored_key KEY: a non-secret key the unit never hands to Compose (run-compose.sh drops
+# it, with a warning; to-compose.sh does not copy it). Shell and loader variables, the unit's own
+# knobs, and everything that steers Compose or the Docker CLI themselves: COMPOSE_* (files,
+# profiles, env files, path separator, ...) and DOCKER_* (daemon, context, ...), which the unit
+# fixes with its own arguments and environment. COMPOSE_PROJECT_NAME is used, but only through
+# sb_project_name and `-p`.
+sb_unit_ignored_key() {
+  case "$1" in
+    PATH | HOME | IFS | ENV | BASH_ENV | SHELLOPTS | BASHOPTS | LD_* | SB_SECRETS_DIR | SB_STATE_DIR | SB_TEST_OWNER_UID | COMPOSE_* | DOCKER_*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 # sb_project_name ROOT: the Compose project name the unit uses: COMPOSE_PROJECT_NAME from the env if
 # set, else ROOT's directory name normalised as Compose does (lowercase, [a-z0-9_-]).
 sb_project_name() {

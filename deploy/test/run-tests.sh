@@ -132,7 +132,7 @@ cp "$ROOT/apps/server/docker-entrypoint.sh" "$FE" "$T/ep/"
 printf '#!/bin/sh\necho "npx DATABASE_URL=${DATABASE_URL:+set}"\n' >"$T/ep/bin/npx"
 printf '#!/bin/sh\necho "node JWT_SECRET=${JWT_SECRET:+set} FILE=${JWT_SECRET_FILE:-gone} NSEC=${NSEC_ENCRYPTION_KEY-unset}"\n' >"$T/ep/bin/node"
 chmod +x "$T/ep/bin/npx" "$T/ep/bin/node"
-printf 'postgresql://u:p@db:5432/x\n' >"$T/url"
+printf 'postgresql://u:%s@db:5432/x\n' "$(rk 8)" >"$T/url"
 ep_out="$(env -i PATH="$T/ep/bin:$PATH" DATABASE_URL_FILE="$T/url" JWT_SECRET_FILE="$T/f1" NSEC_ENCRYPTION_KEY_FILE="$T/empty" "$SH" "$T/ep/docker-entrypoint.sh" 2>&1)"
 check "entrypoint: secrets loaded before migrate and server" \
   test "$ep_out" = "npx DATABASE_URL=set
@@ -287,12 +287,14 @@ case "${1-} ${2-}" in
   "volume ls") [ -z "${STUB_VOLUMES-}" ] || printf '%s\n' "$STUB_VOLUMES"; exit 0 ;;
 esac
 printf '%s\n' "$@" >"$STUB_LOG.args"
+pwd >"$STUB_LOG.cwd"
 env | cut -d= -f1 | sort >"$STUB_LOG.envnames"
 printf '%s' "${WEBAUTHN_RP_NAME-}" >"$STUB_LOG.rpname"
 STUB
 chmod +x "$T/bin/docker"
 cp "$T/old.env" "$T/creds/sovereignbunker.env"
-printf '%s\n' 'LD_PRELOAD=/x.so' 'COMPOSE_PROJECT_NAME=-Smoke_Proj' >>"$T/creds/sovereignbunker.env"
+printf '%s\n' 'LD_PRELOAD=/x.so' 'COMPOSE_PROJECT_NAME=-Smoke_Proj' 'COMPOSE_FILE=docker-compose.dev.yml' \
+  'COMPOSE_PROFILES=dev' 'COMPOSE_ENV_FILES=/tmp/other.env' 'DOCKER_HOST=tcp://198.51.100.7:2375' >>"$T/creds/sovereignbunker.env"
 rc() { env PATH="$T/bin:$PATH" STUB_LOG="$T/stub" CREDENTIALS_DIRECTORY="$T/creds" RUNTIME_DIRECTORY="$T/run" \
   SB_STATE_DIR="$T/rstate" ENCRYPTION_KEY=from-caller bash "$ROOT/deploy/run-compose.sh" "$@"; }
 export -f rc
@@ -304,6 +306,10 @@ check "run-compose: db_password 0400 root" test "$(mode_owner "$T/run/secrets/db
 check "run-compose: no secret key name in compose's environment" \
   bash -c "! grep -qxE 'POSTGRES_PASSWORD|DATABASE_URL|JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY|NSEC_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY' '$T/stub.envnames'"
 check "run-compose: LD_PRELOAD from the env file not exported" bash -c "! grep -qx LD_PRELOAD '$T/stub.envnames'"
+check "run-compose: COMPOSE_*/DOCKER_* from the env file never reach Compose" \
+  bash -c "! grep -qxE 'COMPOSE_FILE|COMPOSE_PROFILES|COMPOSE_ENV_FILES|COMPOSE_PROJECT_NAME|DOCKER_HOST' '$T/stub.envnames'"
+check "run-compose: ... each named in a warning" \
+  bash -c "for k in COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES DOCKER_HOST; do grep -q \"ignoring \$k from\" '$T/rc.out' || exit 1; done"
 check "run-compose: non-secret value with a space exported intact" test "$(cat "$T/stub.rpname")" = 'Sovereign Bunker'
 check "run-compose: SB_SECRETS_DIR exported" grep -qx SB_SECRETS_DIR "$T/stub.envnames"
 check "run-compose: compose args (project fixed with -p, normalised)" test "$(tr '\n' ' ' <"$T/stub.args")" = \
@@ -491,7 +497,8 @@ newco() { rm -rf "${T:?}/$1" && mkdir -m 0700 "$T/$1" && cp -a "$T/tree/deploy" 
 BACK_NSEC="$(rk)"
 printf '%s\n' '# JWT_SECRET=this comment is not an assignment' "POSTGRES_PASSWORD=$(rk 12)" "  export JWT_SECRET = $(rk)" \
   "JWT_REFRESH_SECRET=$(rk)" "ENCRYPTION_KEY=$(rk)" "NSEC_ENCRYPTION_KEY=$BACK_NSEC" 'COMPOSE_PROJECT_NAME=-Old_Proj' \
-  'WEBAUTHN_RP_NAME=Sovereign Bunker' "PUBLIC_BASE_URL='https://bunker.example/a\$b#c'" 'SB_SECRETS_DIR=/elsewhere' >"$T/back.env"
+  'WEBAUTHN_RP_NAME=Sovereign Bunker' "PUBLIC_BASE_URL='https://bunker.example/a\$b#c'" 'SB_SECRETS_DIR=/elsewhere' \
+  'COMPOSE_FILE=docker-compose.dev.yml' 'COMPOSE_PROFILES=dev' 'COMPOSE_PATH_SEPARATOR=;' 'DOCKER_HOST=tcp://198.51.100.7:2375' >"$T/back.env"
 newco back
 if tc "$T/back" >"$T/back.out" 2>&1 && grep -q '^converted' "$T/back.out"; then ok "to-compose: converts (a comment naming a secret key is ignored)"; else nok "to-compose: converts"; cat "$T/back.out"; fi
 check "to-compose: purpose key in use is kept" same_value "$T/back/secrets/nsec_encryption_key" "$T/back.env" NSEC_ENCRYPTION_KEY
@@ -501,13 +508,37 @@ check "to-compose: secret files 0400, dir 0700" \
 check "to-compose: .env 0600, no secret key, no denylisted key" \
   bash -c "test \"\$(stat -c %a '$T/back/.env')\" = 600 && ! grep -qE '^[^#]*(PASSWORD|SECRET|ENCRYPTION_KEY|SB_SECRETS_DIR)' '$T/back/.env'"
 check "to-compose: project name normalised as the unit does" grep -qx 'COMPOSE_PROJECT_NAME=old_proj' "$T/back/.env"
-check "to-compose: ... and the step-2 command uses it" grep -qF 'docker compose -p old_proj up --build -d' "$T/back.out"
+check "to-compose: ... and the step-2 command uses it, with -f docker-compose.yml" \
+  grep -qF 'docker compose -p old_proj -f docker-compose.yml up --build -d' "$T/back.out"
+check "to-compose: no COMPOSE_* but the project, no DOCKER_* in .env" \
+  bash -c "! grep -E '^(COMPOSE|DOCKER)_[A-Z_]*=' '$T/back/.env' | grep -qv '^COMPOSE_PROJECT_NAME='"
+check "to-compose: ... each dropped key named in a warning" \
+  bash -c "for k in COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PATH_SEPARATOR DOCKER_HOST; do grep -q \"not copying \$k \" '$T/back.out' || exit 1; done"
 check "to-compose: settings parse back to the same values" \
   bash -c ". '$ROOT/deploy/lib-env.sh'; sb_env_load '$T/back/.env' && test \"\${SB_ENV[WEBAUTHN_RP_NAME]}|\${SB_ENV[PUBLIC_BASE_URL]}\" = 'Sovereign Bunker|https://bunker.example/a\$b#c'"
 check "to-compose: settings are single-quoted (literal in Compose too)" \
   grep -qxF "PUBLIC_BASE_URL='https://bunker.example/a\$b#c'" "$T/back/.env"
 check "to-compose: output holds no value" bash -c "! grep -qF '$BACK_NSEC' '$T/back.out'"
 check "to-compose: no temporary file left" bash -c "! ls -A '$T/back' | grep -q tmp"
+
+# a checkout path with a space: the printed step-2 command still works (run here with stubs)
+newco "back sp"
+tc "$T/back sp" >"$T/backsp.out" 2>&1
+mkdir -p "$T/sudostub"
+printf '#!/usr/bin/env bash\nexec "$@"\n' >"$T/sudostub/sudo"
+chmod +x "$T/sudostub/sudo"
+step2="$(sed -n 's/^  \(sudo systemctl disable .*\)$/\1/p' "$T/backsp.out")"
+rm -f "$T/stub.args" "$T/stub.cwd"
+(cd / && env PATH="$T/sudostub:$T/bin:$T/sbin:$PATH" STUB_LOG="$T/stub" bash -c "$step2") >/dev/null 2>&1
+check "to-compose: step-2 command for a path with a space runs Compose in that checkout" \
+  test "$(cat "$T/stub.cwd" 2>/dev/null)|$(tr '\n' ' ' <"$T/stub.args" 2>/dev/null)" = \
+  "$T/back sp|compose -p old_proj -f docker-compose.yml up --build -d "
+
+# leftovers of a killed run are reported
+newco back7
+mkdir -m 0700 "$T/back7/.secrets.tmp.AbC123"
+check "to-compose: leftovers of an interrupted run are named in a warning" \
+  bash -c "tc '$T/back7' 2>&1 | grep -q 'secrets.tmp.AbC123 is left from an interrupted run'"
 
 newco back2
 mkdir -m 0700 "$T/back2/secrets"

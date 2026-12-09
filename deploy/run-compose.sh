@@ -113,12 +113,11 @@ for k in "${SB_SECRET_KEYS[@]}"; do unset "$k"; done
 STACK_ENV=()
 for k in "${SB_ENV_ORDER[@]}"; do
   sb_is_secret_key "$k" && continue
-  case "$k" in
-    PATH | HOME | IFS | ENV | BASH_ENV | SHELLOPTS | BASHOPTS | LD_* | SB_SECRETS_DIR | SB_STATE_DIR | SB_TEST_OWNER_UID)
-      echo "warning: ignoring $k from sovereignbunker.env (not a stack setting)" >&2
-      continue
-      ;;
-  esac
+  [ "$k" != COMPOSE_PROJECT_NAME ] || continue # applied as -p above
+  if sb_unit_ignored_key "$k"; then
+    echo "warning: ignoring $k from sovereignbunker.env (not a stack setting; Compose and Docker are steered by this script only)" >&2
+    continue
+  fi
   STACK_ENV+=("$k=${SB_ENV[$k]}")
 done
 STACK_ENV+=("SB_SECRETS_DIR=$SECRETS_DIR")

@@ -364,8 +364,22 @@ It decrypts the credential into memory and parses it with the unit's parser (com
 comments). It is all or nothing: before writing anything it refuses an existing `./secrets` or
 `.env` (move them aside: a `./secrets` from before enrollment is not what the unit used) and any
 value plain Compose would read differently (holding a `'` or a newline, or ending in `\`; it names
-the key). It writes under temporary names, renames at the end, and on any failure removes what that
-run wrote, never anything that was there before. It does not touch the unit.
+the key). It does not copy keys the unit never handed to Compose: `COMPOSE_*` (a `COMPOSE_FILE`
+in `.env` would point every later `docker compose` here at another file), `DOCKER_*`, shell
+variables; it names each one it drops. It writes under temporary names, renames at the end, and on
+any failure removes what that run wrote, never anything that was there before. It does not touch
+the unit.
+
+That cleanup runs on errors and on Ctrl-C/TERM, but **not on SIGKILL or a power loss**: those can
+leave `.secrets.tmp.*` (a directory) and `.env.tmp.*` (a file) in the checkout, holding the same
+plaintext secrets. The script warns when it finds any; remove them like this:
+
+```sh
+cd /opt/sovereignbunker
+sudo find . -maxdepth 1 \( -name '.secrets.tmp.*' -o -name '.env.tmp.*' \) -print   # list them
+sudo find . -maxdepth 1 -type d -name '.secrets.tmp.*' -exec sh -c 'find "$1" -type f -exec shred -f -u {} + && rm -rf -- "$1"' _ {} \;
+sudo find . -maxdepth 1 -type f -name '.env.tmp.*' -exec shred -f -u {} +
+```
 
 **Step 1.**
 
@@ -375,10 +389,11 @@ sudo deploy/to-compose.sh        # prints "converted: ..." and the exact step-2 
 ```
 
 **Step 2.** Only after step 1 printed `converted`: run the command it printed. It stops the unit and
-starts plain Compose with `-p <the unit's project>`, so it uses the same database volume:
+starts plain Compose with `-p <the unit's project>`, so it uses the same database volume, and with
+`-f docker-compose.yml`, the production file:
 
 ```sh
-sudo systemctl disable --now sovereignbunker.service && cd /opt/sovereignbunker && sudo docker compose -p <project> up --build -d
+sudo systemctl disable --now sovereignbunker.service && cd /opt/sovereignbunker && sudo docker compose -p <project> -f docker-compose.yml up --build -d
 ```
 
 Log in and check that your keys are listed.

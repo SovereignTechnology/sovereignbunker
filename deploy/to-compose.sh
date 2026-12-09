@@ -43,6 +43,12 @@ sb_path_safe "$SB_ROOT" || die "refusing to write secrets into $SB_ROOT"
 SECRETS="$SB_ROOT/secrets"
 ENVF="$SB_ROOT/.env"
 
+# Leftovers of a run that was killed (SIGKILL, power loss: no cleanup ran) hold plaintext secrets.
+for p in "$SB_ROOT"/.secrets.tmp.* "$SB_ROOT"/.env.tmp.*; do
+  [ -e "$p" ] || continue
+  echo "warning: $p is left from an interrupted run and holds plaintext secrets: shred it (docs/TPM-DEPLOY.md, \"Removing the mechanism\")" >&2
+done
+
 # 1. Refuse before writing anything.
 for p in "$SECRETS" "$ENVF"; do
   if [ -e "$p" ] || [ -L "$p" ]; then
@@ -60,19 +66,20 @@ PROJECT="$(sb_project_name "$SB_ROOT")"
 [ -n "$PROJECT" ] || die "could not derive a Compose project name"
 
 # 3. The settings .env keeps: every non-secret key except the project name (written normalised
-#    below) and what the unit never applied (its denylist). Each must read the same in Compose:
+#    below) and what the unit never handed to Compose (sb_unit_ignored_key: COMPOSE_*, DOCKER_*,
+#    shell and loader variables). Each must read the same in Compose:
 #    single-quoted, so no ' and no newline, and no trailing \ (Compose would take \' as an escape).
 KEEP=()
 bad=0
 for k in "${SB_ENV_ORDER[@]}"; do
   sb_is_secret_key "$k" && continue
-  case "$k" in
-    COMPOSE_PROJECT_NAME) continue ;;
-    PATH | HOME | IFS | ENV | BASH_ENV | SHELLOPTS | BASHOPTS | LD_* | SB_SECRETS_DIR | SB_STATE_DIR | SB_TEST_OWNER_UID)
-      echo "note: not copying $k (the unit never applied it)" >&2
-      continue
-      ;;
-  esac
+  [ "$k" != COMPOSE_PROJECT_NAME ] || continue # written normalised below
+  if sb_unit_ignored_key "$k"; then
+    # COMPOSE_FILE, COMPOSE_PROFILES, DOCKER_HOST, ... in .env would steer every later plain
+    # `docker compose` run in this directory (e.g. onto docker-compose.dev.yml).
+    echo "warning: not copying $k (the unit never handed it to Compose; in .env it would steer Compose itself)" >&2
+    continue
+  fi
   v="${SB_ENV[$k]}"
   if [[ "$v" == *"'"* || "$v" == *$'\n'* || "$v" == *\\ ]]; then
     echo "error: $k: its value holds a ' or a newline, or ends in \\, so plain Compose would read it differently" >&2
@@ -125,4 +132,5 @@ trap - EXIT
 
 echo "converted: $SECRETS (every secret key, purpose keys included) and $ENVF (${#KEEP[@]} settings + COMPOSE_PROJECT_NAME=$PROJECT)"
 echo "step 2 (stops the unit, starts plain Compose on the same project and volume):"
-echo "  sudo systemctl disable --now sovereignbunker.service && cd $SB_ROOT && sudo docker compose -p $PROJECT up --build -d"
+# -f: never a COMPOSE_FILE from anywhere else; %q: a checkout path with spaces stays one argument.
+echo "  sudo systemctl disable --now sovereignbunker.service && cd $(printf %q "$SB_ROOT") && sudo docker compose -p $PROJECT -f docker-compose.yml up --build -d"
