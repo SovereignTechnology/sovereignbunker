@@ -377,8 +377,15 @@ plaintext secrets. The script warns when it finds any; remove them like this:
 ```sh
 cd /opt/sovereignbunker
 sudo find . -maxdepth 1 \( -name '.secrets.tmp.*' -o -name '.env.tmp.*' \) -print   # list them
-sudo find . -maxdepth 1 -type d -name '.secrets.tmp.*' -exec sh -c 'find "$1" -type f -exec shred -f -u {} + && rm -rf -- "$1"' _ {} \;
-sudo find . -maxdepth 1 -type f -name '.env.tmp.*' -exec shred -f -u {} +
+sudo sh -c '
+  for d in ./.secrets.tmp.*; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    find "$d" -type f -exec shred -f -u -- {} + && rm -rf -- "$d" || echo "could not clean $d" >&2
+  done
+  for f in ./.env.tmp.*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    shred -f -u -- "$f" || echo "could not clean $f" >&2
+  done'
 ```
 
 **Step 1.**
