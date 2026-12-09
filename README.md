@@ -235,7 +235,7 @@ journal). Quote the value (or use spaces), then re-enroll.
 
 - [ ] Secrets created as files with `sudo deploy/make-secrets.sh` (strong random values; the server refuses the dev placeholders when `NODE_ENV=production`), or unsealed from the TPM at service start — `deploy/enroll-tpm.sh` + `docs/TPM-DEPLOY.md` (recommended for dedicated hosts). Never as environment values.
 - [ ] TLS terminated by a reverse proxy (Caddy/Nginx); only the web/proxy entrypoint is exposed publicly
-- [ ] `TRUST_PROXY=true` set **only** when the app is reachable solely through that trusted proxy (empty, i.e. false, by default; without it every caller behind the proxy shares one throttle bucket)
+- [ ] `NODE_ENV=production` (`docker-compose.yml` sets it; the image alone does not), and with it `TRUST_PROXY=true` behind a reverse proxy, set **only** when the app is reachable solely through that trusted proxy (empty, i.e. false, by default; without it every caller behind the proxy shares one throttle bucket). The proxy next to the server must replace a client-sent `X-Forwarded-For` with the address it resolved, not append to it; with proxies chained, check that this address is the browser's and not the outer proxy's (below)
 - [ ] `CORS_ORIGINS`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN` set to your real public origin
 - [ ] `PUBLIC_BASE_URL` set to that same public origin (https) if any connection uses ask mode (otherwise ask mode is unavailable and such requests are refused at once)
 - [ ] **First account registered over loopback before the instance is reachable by anyone else** — first registration wins ownership; there is no bootstrap token (see the warning above); only then `WEB_BIND` or the proxy opened
@@ -244,7 +244,20 @@ journal). Quote the value (or use spaces), then re-enroll.
 - [ ] Encrypted database backups via `scripts/backup-db.sh` with a restore drill done (see `docs/BACKUP.md`); key custody plan for `ENCRYPTION_KEY` noted (see `docs/KEY-MANAGEMENT.md`)
 - [ ] After upgrading from env-var secrets: `docker compose down` run once, so no old container keeps them in its stored config
 
-When running behind a reverse proxy (e.g. Caddy, Nginx), set `TRUST_PROXY=true` (or `1` / `yes`) in the server environment so that session IPs and throttling use the client IP from `X-Forwarded-For` / `X-Real-IP`. Only enable this when the app is only reachable through a trusted proxy. It defaults to `false` (`docker-compose.yml` passes it through, empty unless you set it), so behind a proxy without it **every caller shares the proxy's address and one rate-limit bucket**: one noisy client can then lock everyone else out of the login and other throttled routes. The server logs a warning at startup when `PUBLIC_BASE_URL` is set and `TRUST_PROXY` is not.
+When running behind a reverse proxy (e.g. Caddy, Nginx), set `TRUST_PROXY=true` (or `1` / `yes`) in the server environment so that session IPs and throttling use the client IP from `X-Forwarded-For` (`X-Real-IP` is not read). Only enable this when the app is only reachable through a trusted proxy. It defaults to `false` (`docker-compose.yml` passes it through, empty unless you set it), so behind a proxy without it **every caller shares the proxy's address and one rate-limit bucket**: one noisy client can then lock everyone else out of the login and other throttled routes. The server logs a warning at startup when `PUBLIC_BASE_URL` is set and `TRUST_PROXY` is not.
+
+With `TRUST_PROXY=true` the server takes the left-most `X-Forwarded-For` entry as the client, so that header must hold exactly the address the nearest proxy resolved. The web image's Caddy does this: it overwrites the header with `{http.request.client_ip}`, which is the TCP peer unless the peer is in its `trusted_proxies` (private ranges by default). **With two proxies chained** (a TLS edge in front of the web container), the inner Caddy must trust the outer one's address, or `client_ip` is the outer proxy and every user again shares one bucket. Likewise, a plain TCP forwarder (e.g. `systemd-socket-proxyd`, or an SNI router without the PROXY protocol) in front of the first Caddy hides the browser's address from it.
+
+**Rate limits** in production (per client address, per route, per minute; no client is exempt):
+
+| Routes                                                                                                                                                                                          | Limit                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| Every API route (the `default` throttler)                                                                                                                                                       | 100                       |
+| Credential checks (the `auth` throttler, on top): register, login, refresh, TOTP verify/setup/enable/disable, passkey login options/verify, passkey register verify and delete, password change | 10                        |
+| Approvals: read one / approve or deny                                                                                                                                                           | 120 / 30 (instead of 100) |
+| Approvals list                                                                                                                                                                                  | not limited               |
+
+Outside production (`NODE_ENV` unset or anything but `production`), requests from localhost and every request with a bearer token skip the limits, so E2E runs do not hit them. Run a real deployment with `NODE_ENV=production`.
 
 ## NIP-46 Implementation
 

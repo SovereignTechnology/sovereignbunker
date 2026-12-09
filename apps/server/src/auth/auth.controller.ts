@@ -14,7 +14,6 @@ import {
   ForbiddenException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { LoginRequestSchema, RegisterRequestSchema } from '@bunker46/shared-types';
 import type { RegistrationResponseJSON, AuthenticationResponseJSON } from '@simplewebauthn/server';
@@ -24,6 +23,7 @@ import { PasskeyService } from './passkey.service.js';
 import { UsersService } from '../users/users.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { TotpVerifiedGuard } from './guards/totp-verified.guard.js';
+import { AuthThrottle } from '../common/throttle/throttlers.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 
 /** httpOnly cookie that carries the refresh token; never exposed to browser JavaScript. */
@@ -137,7 +137,7 @@ export class AuthController {
   }
 
   @Post('register')
-  @Throttle({ auth: { limit: 10, ttl: 60_000 } })
+  @AuthThrottle()
   async register(
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
@@ -166,7 +166,7 @@ export class AuthController {
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ auth: { limit: 10, ttl: 60_000 } })
+  @AuthThrottle()
   async login(
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
@@ -190,7 +190,7 @@ export class AuthController {
   @Post('totp/verify')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @Throttle({ auth: { limit: 10, ttl: 60_000 } })
+  @AuthThrottle()
   @HttpCode(HttpStatus.OK)
   async verifyTotp(
     @Req() req: FastifyRequest & { user: { sub: string } },
@@ -206,6 +206,7 @@ export class AuthController {
   }
 
   @Post('totp/setup')
+  @AuthThrottle()
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   async setupTotp(@Req() req: FastifyRequest & { user: { sub: string; username: string } }) {
@@ -230,6 +231,7 @@ export class AuthController {
   }
 
   @Post('totp/enable')
+  @AuthThrottle()
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
@@ -251,6 +253,7 @@ export class AuthController {
   }
 
   @Delete('totp')
+  @AuthThrottle()
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
@@ -265,7 +268,7 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ auth: { limit: 10, ttl: 60_000 } })
+  @AuthThrottle()
   async refresh(@Req() req: FastifyRequest, @Res({ passthrough: true }) reply: FastifyReply) {
     const refreshToken = req.cookies?.[REFRESH_COOKIE];
     if (!refreshToken) {
@@ -329,6 +332,7 @@ export class AuthController {
   }
 
   @Post('passkey/register/verify')
+  @AuthThrottle()
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
@@ -345,14 +349,14 @@ export class AuthController {
 
   @Post('passkey/login/options')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ auth: { limit: 10, ttl: 60_000 } })
+  @AuthThrottle()
   async passkeyLoginOptions(@Body() body: { username?: string }) {
     return this.passkeyService.generateAuthenticationOptions(body.username);
   }
 
   @Post('passkey/login/verify')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ auth: { limit: 10, ttl: 60_000 } })
+  @AuthThrottle()
   async passkeyLoginVerify(
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
@@ -378,6 +382,7 @@ export class AuthController {
   }
 
   @Delete('passkey/:id')
+  @AuthThrottle()
   @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)

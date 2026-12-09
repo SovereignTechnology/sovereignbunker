@@ -65,11 +65,14 @@ describe('ApprovalsController', () => {
       expect(guards).toEqual(expect.arrayContaining([JwtAuthGuard, TotpVerifiedGuard]));
     });
 
-    it.each(['get', 'approve', 'deny'] as const)('rate-limits %s on both throttlers', (name) => {
-      const handler = ApprovalsController.prototype[name];
-      expect(Reflect.getMetadata(`${THROTTLER_LIMIT}default`, handler)).toBeGreaterThan(0);
-      expect(Reflect.getMetadata(`${THROTTLER_LIMIT}auth`, handler)).toBeGreaterThan(0);
-    });
+    it.each(['get', 'approve', 'deny'] as const)(
+      'rate-limits %s on the default throttler, not the credential (auth) one',
+      (name) => {
+        const handler = ApprovalsController.prototype[name];
+        expect(Reflect.getMetadata(`${THROTTLER_LIMIT}default`, handler)).toBeGreaterThan(0);
+        expect(Reflect.getMetadata(`${THROTTLER_LIMIT}auth`, handler)).toBeUndefined();
+      },
+    );
 
     it.each(['default', 'auth'])(
       'does not rate-limit the list on the %s throttler: the page refreshes on every signing event, and a 429 would hide a hold while it expires',
@@ -83,7 +86,7 @@ describe('ApprovalsController', () => {
     it('allows far fewer decisions than reads', () => {
       const limit = (name: 'get' | 'approve') =>
         Reflect.getMetadata(
-          `${THROTTLER_LIMIT}auth`,
+          `${THROTTLER_LIMIT}default`,
           ApprovalsController.prototype[name],
         ) as number;
       expect(limit('approve')).toBeLessThan(limit('get'));
