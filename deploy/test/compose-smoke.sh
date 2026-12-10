@@ -142,8 +142,8 @@ for i in $(seq 21 31); do
     --data '{"username":"smoke-nouser","password":"not-a-password"}' http://127.0.0.1:8080/api/auth/login || true)"
 done
 case "$codes" in
-  *429* | *000* | "") nok "logins through the trusted host path with 11 forwarded addresses:$codes" ;;
-  *) ok "the trusted host path keeps the forwarded address (11 addresses, no 429)" ;;
+  " 401 401 401 401 401 401 401 401 401 401 401") ok "the trusted host path keeps the forwarded address (11 addresses, 11 x 401)" ;;
+  *) nok "logins through the trusted host path with 11 forwarded addresses:$codes" ;;
 esac
 
 # 5. Encrypted backup with NO secret in the environment (no SB_SECRETS_DIR either: docker compose

@@ -107,6 +107,8 @@ services:
       # Who may set X-Forwarded-For: empty = the container's default gateway, i.e. a reverse proxy
       # on this host (apps/web/docker-entrypoint.sh). Set it if your proxy connects from elsewhere.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # Read by the entrypoint: an IPv6 WEB_BIND turns the gateway default off (see there).
+      WEB_BIND: ${WEB_BIND:-127.0.0.1}
     depends_on:
       - server
 

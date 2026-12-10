@@ -126,6 +126,21 @@ check "file_env: missing file is an error" \
   bash -c "! env -i PATH=\"\$PATH\" JWT_SECRET_FILE='$T/none' '$SH' -c \". '$FE'; sb_load_file_env\" 2>/dev/null"
 check "file_env: plain VAR without _FILE untouched" \
   test "$(env -i PATH="$PATH" JWT_SECRET=plain "$SH" -c ". '$FE'; sb_load_file_env && printf '%s' \"\$JWT_SECRET\"")" = plain
+
+# --- apps/web/docker-entrypoint.sh: which peer Caddy trusts for X-Forwarded-For -------------------
+WE="$ROOT/apps/web/docker-entrypoint.sh"
+printf 'Iface\tDestination\tGateway\tFlags\neth0\t00000000\t010012AC\t0003\neth0\t000012AC\t00000000\t0001\n' >"$T/route"
+printf 'Iface\tDestination\tGateway\tFlags\neth0\t000012AC\t00000000\t0001\n' >"$T/route-nogw"
+# we [VAR=value ...] -> the TRUSTED_PROXIES the entrypoint hands to its command
+we() { env -i PATH="$PATH" SB_ROUTE_FILE="$T/route" "$@" "$SH" "$WE" sh -c 'printf %s "$TRUSTED_PROXIES"' 2>/dev/null; }
+check "web entrypoint: default = the container gateway" test "$(we)" = 172.18.0.1/32
+check "web entrypoint: IPv4 WEB_BIND keeps the gateway" test "$(we WEB_BIND=0.0.0.0)" = 172.18.0.1/32
+check "web entrypoint: IPv6 WEB_BIND trusts no gateway" test "$(we WEB_BIND=::)" = 127.0.0.1/32
+check "web entrypoint: IPv6 WEB_BIND, bracketed" test "$(we 'WEB_BIND=[::]')" = 127.0.0.1/32
+check "web entrypoint: TRUSTED_PROXIES wins" test "$(we WEB_BIND=:: 'TRUSTED_PROXIES=10.0.0.1/32 10.0.0.2/32')" = '10.0.0.1/32 10.0.0.2/32'
+check "web entrypoint: no default route -> loopback only" test "$(we SB_ROUTE_FILE="$T/route-nogw")" = 127.0.0.1/32
+check "web entrypoint: runs its command with the arguments intact" \
+  test "$(env -i PATH="$PATH" SB_ROUTE_FILE="$T/route" "$SH" "$WE" sh -c 'printf "%s|" "$@"' x 'a b' c 2>/dev/null)" = 'a b|c|'
 # The real entrypoint, with stub npx/node: secrets loaded before both run, _FILE gone, bad input stops it.
 mkdir -p "$T/ep/bin"
 cp "$ROOT/apps/server/docker-entrypoint.sh" "$FE" "$T/ep/"
