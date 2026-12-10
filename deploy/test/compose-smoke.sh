@@ -50,6 +50,7 @@ cat >>"$CREDENTIALS_DIRECTORY/sovereignbunker.env" <<'EOF'
 # a value with spaces, as Compose allows it unquoted
 WEBAUTHN_RP_NAME=Sovereign Bunker Smoke
   export LOG_LEVEL=info
+TRUST_PROXY=true
 EOF
 echo "COMPOSE_PROJECT_NAME=$SMOKE_PROJECT" >>"$CREDENTIALS_DIRECTORY/sovereignbunker.env"
 sb_env_load "$CREDENTIALS_DIRECTORY/sovereignbunker.env" || { echo "refusing: generated env does not parse" >&2; exit 2; }
@@ -122,6 +123,28 @@ binds="$(docker port "$WEB" 8080/tcp || true)"
 if [ -n "$binds" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$binds"; then ok "web 8080 bound to 127.0.0.1 only"; else nok "web 8080 bindings: $binds"; fi
 code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/ || true)"
 if [ "$code" = 200 ]; then ok "web on 127.0.0.1:8080 -> 200"; else nok "web on 127.0.0.1:8080 -> $code"; fi
+
+# 4b. Only the proxy in front of the web container may set the client address (TRUST_PROXY=true).
+# The web container trusts its default gateway, where a proxy on this host connects from; any
+# other peer keeps its own address however it fills X-Forwarded-For.
+gw="$(docker network inspect -f '{{range .IPAM.Config}}{{if .Gateway}}{{.Gateway}} {{end}}{{end}}' "${SMOKE_PROJECT}_default" | awk '{print $1}')"
+tp="$(docker exec "$WEB" sh -c 'tr "\0" "\n" </proc/1/environ' | sed -n 's/^TRUSTED_PROXIES=//p')"
+if [ -n "$gw" ] && [ "$tp" = "$gw/32" ]; then ok "web trusts X-Forwarded-For from the network gateway only ($tp)"; else nok "web trusts '$tp', gateway '$gw'"; fi
+LOGIN_JS='(async () => { const out = []; for (let i = 1; i <= 11; i++) { const r = await fetch(process.argv[1] + "/api/auth/login", { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100." + i }, body: JSON.stringify({ username: "smoke-nouser", password: "not-a-password" }) }); out.push(r.status); } console.log(out.join(" ")); })()'
+codes="$(docker exec "$SERVER" node -e "$LOGIN_JS" http://web:8080 2>&1 || true)"
+case "$codes" in
+  "401 401 401 401 401 401 401 401 401 401 429") ok "a peer on the Docker network cannot choose its rate-limit key (11th forged login -> 429)" ;;
+  *) nok "logins from a peer on the Docker network with 11 forged X-Forwarded-For: $codes" ;;
+esac
+codes=""
+for i in $(seq 21 31); do
+  codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "x-forwarded-for: 198.51.100.$i" \
+    --data '{"username":"smoke-nouser","password":"not-a-password"}' http://127.0.0.1:8080/api/auth/login || true)"
+done
+case "$codes" in
+  " 401 401 401 401 401 401 401 401 401 401 401") ok "the trusted host path keeps the forwarded address (11 addresses, 11 x 401)" ;;
+  *) nok "logins through the trusted host path with 11 forwarded addresses:$codes" ;;
+esac
 
 # 5. Encrypted backup with NO secret in the environment (no SB_SECRETS_DIR either: docker compose
 #    exec must not need the secret files).
