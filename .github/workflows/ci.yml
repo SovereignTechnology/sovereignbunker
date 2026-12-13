@@ -257,7 +257,7 @@ jobs:
         run: sudo apt-get update -y && sudo apt-get install -y --no-install-recommends age
 
       - name: Shellcheck
-        run: shellcheck -x deploy/*.sh deploy/test/*.sh scripts/*.sh apps/server/docker-entrypoint.sh apps/server/docker-file-env.sh
+        run: shellcheck -x deploy/*.sh deploy/test/*.sh scripts/*.sh apps/server/docker-entrypoint.sh apps/server/docker-file-env.sh apps/web/docker-entrypoint.sh
 
       - name: Shell unit tests (parser, file-env, make-secrets, run-compose, enroll-tpm, recovery kit)
         run: sudo bash deploy/test/run-tests.sh

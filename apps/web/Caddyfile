@@ -1,10 +1,16 @@
-# Trust X-Forwarded-For only from our own private-range peers (a TLS proxy running on the same
-# host or docker network). Peers outside these ranges get their own socket address, so a direct
-# client can never spoof X-Forwarded-For. If the TLS edge is reachable at a public IP instead,
-# add its CIDR to `trusted_proxies` below (e.g. `trusted_proxies static 203.0.113.0/24`).
+# Trust X-Forwarded-For only from the proxy in front of us: TRUSTED_PROXIES, which the image's
+# entrypoint sets to this container's default gateway unless you set it (on a Docker bridge
+# network the gateway is where a reverse proxy on the same host connects from). Every other peer,
+# private-range ones included, keeps its own socket address, so a client that reaches this port
+# directly (WEB_BIND on a LAN address) cannot choose the address the API rate-limits by. If your
+# TLS proxy connects from elsewhere (another container, another machine), set TRUSTED_PROXIES to
+# its address(es), space-separated CIDRs.
 {
 	servers {
-		trusted_proxies static private_ranges
+		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32}
+		# Right-most untrusted entry, not the left-most: a client behind a trusted proxy that APPENDS to
+		# X-Forwarded-For could otherwise put any address in front of its own.
+		trusted_proxies_strict
 	}
 }
 
@@ -28,10 +34,11 @@
 	route {
 		reverse_proxy /api* server:3000 {
 			# Resolved by the trusted_proxies rules above: {client_ip} is the peer's socket
-			# address for direct connections, and the left-most untrusted X-Forwarded-For entry
-			# when the peer is a trusted private-range proxy. Never the raw client header.
-			header_up X-Forwarded-For {http.request.client_ip}
-			header_up X-Real-IP {http.request.client_ip}
+			# address for direct connections, and the right-most untrusted X-Forwarded-For entry
+			# when the peer is the trusted proxy. Never the raw client header.
+			# ({http.request.client_ip} is not a Caddy placeholder: it was sent as literal text.)
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Real-IP {client_ip}
 			header_up X-Forwarded-Proto {http.request.scheme}
 		}
 		try_files {path} /index.html

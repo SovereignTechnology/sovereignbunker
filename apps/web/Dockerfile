@@ -23,4 +23,7 @@ FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9
 RUN apk upgrade --no-cache
 COPY --from=build /app/apps/web/dist /srv
 COPY apps/web/Caddyfile /etc/caddy/Caddyfile
+COPY --chmod=0755 apps/web/docker-entrypoint.sh /usr/local/bin/web-entrypoint.sh
 EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/web-entrypoint.sh"]
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
