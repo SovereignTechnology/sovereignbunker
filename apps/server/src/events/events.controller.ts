@@ -3,6 +3,9 @@ import { JwtService } from '@nestjs/jwt';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { EventsService } from './events.service.js';
 
+/** The access token's algorithm, as JwtModule signs it (string secret) and JwtStrategy accepts it. */
+const ACCESS_TOKEN_ALGORITHMS = ['HS256' as const];
+
 @Controller('api/events')
 export class EventsController {
   constructor(
@@ -22,7 +25,9 @@ export class EventsController {
     }
     let payload: { sub: string; totpEnabled?: boolean; totpVerified?: boolean };
     try {
-      payload = (await this.jwtService.verifyAsync(token)) as {
+      payload = (await this.jwtService.verifyAsync(token, {
+        algorithms: ACCESS_TOKEN_ALGORITHMS,
+      })) as {
         sub: string;
         totpEnabled?: boolean;
         totpVerified?: boolean;

@@ -53,4 +53,10 @@ describe('EventsController.stream — TOTP enforcement', () => {
     await controller.stream(reqWith('full-token'), reply);
     expect(reply.status).toHaveBeenCalledWith(503);
   });
+
+  it('verifies the token with the one algorithm access tokens are signed with', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
+    await controller.stream(reqWith('full-token'), makeReply());
+    expect(jwtService.verifyAsync).toHaveBeenCalledWith('full-token', { algorithms: ['HS256'] });
+  });
 });
