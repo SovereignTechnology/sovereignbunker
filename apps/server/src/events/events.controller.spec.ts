@@ -1,8 +1,10 @@
+import { EventEmitter } from 'node:events';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { UnauthorizedException } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { EventsController } from './events.controller.js';
 import type { EventsService } from './events.service.js';
+import { StreamSlots } from './stream-slots.js';
 import type { JwtService } from '@nestjs/jwt';
 
 describe('EventsController.stream — TOTP enforcement', () => {
@@ -58,5 +60,111 @@ describe('EventsController.stream — TOTP enforcement', () => {
     jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
     await controller.stream(reqWith('full-token'), makeReply());
     expect(jwtService.verifyAsync).toHaveBeenCalledWith('full-token', { algorithms: ['HS256'] });
+  });
+});
+
+describe('EventsController.stream — open stream cap', () => {
+  let controller: EventsController;
+  let slots: StreamSlots;
+  let eventsService: {
+    isAvailable: ReturnType<typeof vi.fn>;
+    subscribeUserActivity: ReturnType<typeof vi.fn>;
+  };
+  let jwtService: { verifyAsync: ReturnType<typeof vi.fn> };
+
+  type RawReply = EventEmitter & {
+    writeHead: ReturnType<typeof vi.fn>;
+    write: ReturnType<typeof vi.fn>;
+    destroyed: boolean;
+    socket: { destroyed: boolean };
+  };
+  type Reply = {
+    status: ReturnType<typeof vi.fn>;
+    send: ReturnType<typeof vi.fn>;
+    header: ReturnType<typeof vi.fn>;
+    raw: RawReply;
+  };
+
+  const makeReply = (): Reply => ({
+    status: vi.fn().mockReturnThis(),
+    send: vi.fn(),
+    header: vi.fn().mockReturnThis(),
+    raw: Object.assign(new EventEmitter(), {
+      writeHead: vi.fn(),
+      write: vi.fn(),
+      destroyed: false,
+      socket: { destroyed: false },
+    }),
+  });
+  const open = async (sub: string) => {
+    jwtService.verifyAsync.mockResolvedValue({ sub });
+    const reply = makeReply();
+    const req = { headers: { authorization: 'Bearer t' }, raw: new EventEmitter() };
+    await controller.stream(req as unknown as FastifyRequest, reply as unknown as FastifyReply);
+    return reply;
+  };
+  const streaming = (r: Reply) => r.raw.writeHead.mock.calls.length === 1;
+
+  beforeEach(() => {
+    eventsService = {
+      isAvailable: vi.fn().mockReturnValue(true),
+      subscribeUserActivity: vi.fn(() => vi.fn()),
+    };
+    jwtService = { verifyAsync: vi.fn() };
+    controller = new EventsController(
+      eventsService as unknown as EventsService,
+      jwtService as unknown as JwtService,
+    );
+    slots = new StreamSlots(2, 3);
+    (controller as unknown as { slots: StreamSlots }).slots = slots;
+  });
+
+  it('answers 429 once an account has its streams open, and frees a slot on close', async () => {
+    const first = await open('u1');
+    expect(streaming(first) && streaming(await open('u1'))).toBe(true);
+    const refused = await open('u1');
+    expect(streaming(refused)).toBe(false);
+    expect(refused.status).toHaveBeenCalledWith(429);
+    expect(refused.header).toHaveBeenCalledWith('Retry-After', '30');
+    expect(eventsService.subscribeUserActivity).toHaveBeenCalledTimes(2);
+
+    const unsubscribe = eventsService.subscribeUserActivity.mock.results[0]!.value as ReturnType<
+      typeof vi.fn
+    >;
+    first.raw.emit('close');
+    first.raw.emit('close');
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(slots.openFor('u1')).toBe(1);
+    expect(streaming(await open('u1'))).toBe(true);
+  });
+
+  it('answers 503 when every stream is taken', async () => {
+    await open('u1');
+    await open('u1');
+    await open('u2');
+    const refused = await open('u3');
+    expect(refused.status).toHaveBeenCalledWith(503);
+    expect(streaming(refused)).toBe(false);
+    expect(slots.open).toBe(3);
+  });
+
+  it('gives the slot back when the subscription cannot be made', async () => {
+    eventsService.subscribeUserActivity.mockReturnValue(null);
+    const reply = await open('u1');
+    expect(reply.status).toHaveBeenCalledWith(503);
+    expect(slots.open).toBe(0);
+  });
+
+  it('frees the slot at once when the client left before the stream started', async () => {
+    const unsubscribe = vi.fn();
+    eventsService.subscribeUserActivity.mockReturnValue(unsubscribe);
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
+    const reply = makeReply();
+    reply.raw.destroyed = true;
+    const req = { headers: { authorization: 'Bearer t' }, raw: new EventEmitter() };
+    await controller.stream(req as unknown as FastifyRequest, reply as unknown as FastifyReply);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(slots.open).toBe(0);
+    expect(streaming(reply)).toBe(false);
   });
 });

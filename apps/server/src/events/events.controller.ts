@@ -2,12 +2,17 @@ import { Controller, Get, Req, Res, UnauthorizedException } from '@nestjs/common
 import { JwtService } from '@nestjs/jwt';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { EventsService } from './events.service.js';
+import { StreamSlots } from './stream-slots.js';
 
 /** The access token's algorithm, as JwtModule signs it (string secret) and JwtStrategy accepts it. */
 const ACCESS_TOKEN_ALGORITHMS = ['HS256' as const];
+const RETRY_AFTER_SECONDS = '30';
 
 @Controller('api/events')
 export class EventsController {
+  /** One per process: the controller is a singleton. */
+  readonly slots = new StreamSlots();
+
   constructor(
     private readonly eventsService: EventsService,
     private readonly jwtService: JwtService,
@@ -46,20 +51,47 @@ export class EventsController {
       });
       return;
     }
-    const unsubscribe = this.eventsService.subscribeUserActivity(userId, () => {
+    const slot = this.slots.tryAcquire(userId);
+    if (!slot.ok) {
+      reply.header('Retry-After', RETRY_AFTER_SECONDS);
+      if (slot.reason === 'user') {
+        reply.status(429).send({ message: 'Too many open event streams for this account' });
+      } else {
+        reply.status(503).send({ message: 'Too many open event streams, try again later' });
+      }
+      return;
+    }
+    const subscription = this.eventsService.subscribeUserActivity(userId, () => {
       try {
         (reply.raw as NodeJS.WritableStream).write('data: activity\n\n');
       } catch {
         // client may have disconnected
       }
     });
-    if (!unsubscribe) {
+    if (!subscription) {
+      slot.release();
       reply.status(503).send({ message: 'Events service unavailable' });
       return;
     }
-    req.raw.on('close', () => {
+    let subscribed = true;
+    const unsubscribe = () => {
+      if (!subscribed) return;
+      subscribed = false;
+      subscription();
+    };
+    // The response closes when the client goes away: that frees the slot. The request's own
+    // 'close' keeps ending the Redis subscription as before.
+    const done = () => {
       unsubscribe();
-    });
+      slot.release();
+    };
+    req.raw.on('close', unsubscribe);
+    reply.raw.on('close', done);
+    if (reply.raw.destroyed || reply.raw.socket?.destroyed === true) {
+      // Gone before the listeners were attached: no 'close' will come.
+      done();
+      return;
+    }
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
