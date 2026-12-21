@@ -3,7 +3,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const mockAuth = vi.fn();
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mockAuth() }));
 
-import { connectActivityStream } from './useActivityStream.js';
+import { defineComponent, h } from 'vue';
+import { mount } from '@vue/test-utils';
+import { connectActivityStream, useActivityStream, RECONNECT_MS } from './useActivityStream.js';
 
 /** A fetch body the test feeds by hand, like a server pushing server-sent events. */
 function sseBody() {
@@ -127,5 +129,88 @@ describe('connectActivityStream', () => {
     connectActivityStream({ onActivity: vi.fn(), onUnavailable });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(onUnavailable).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useActivityStream', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const refused = { ok: false, status: 429, body: null };
+
+  const mountWith = (onActivity: () => void) =>
+    mount(
+      defineComponent({
+        setup() {
+          useActivityStream(onActivity);
+          return () => h('div');
+        },
+      }),
+    );
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockAuth.mockReturnValue({ accessToken: 'tok' });
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('after a refusal, refreshes once and reconnects every 30 s until a stream is up', async () => {
+    const sse = sseBody();
+    fetchMock
+      .mockResolvedValueOnce(refused)
+      .mockResolvedValueOnce(refused)
+      .mockResolvedValueOnce({ ok: true, body: sse.body });
+    const onActivity = vi.fn();
+    const wrapper = mountWith(onActivity);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS - 1);
+    expect(onActivity).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onActivity).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS);
+    expect(onActivity).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Up again: no more retries while the stream stays open.
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS * 3);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    sse.push('data: activity\n\n');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onActivity).toHaveBeenCalledTimes(3);
+    wrapper.unmount();
+  });
+
+  it('reconnects after an open stream ends', async () => {
+    const first = sseBody();
+    const second = sseBody();
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, body: first.body })
+      .mockResolvedValueOnce({ ok: true, body: second.body });
+    const onActivity = vi.fn();
+    const wrapper = mountWith(onActivity);
+    await vi.advanceTimersByTimeAsync(0);
+    first.end();
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS);
+    expect(onActivity).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it('stops retrying once the component is gone', async () => {
+    fetchMock.mockResolvedValue(refused);
+    const onActivity = vi.fn();
+    const wrapper = mountWith(onActivity);
+    await vi.advanceTimersByTimeAsync(0);
+    wrapper.unmount();
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS * 3);
+    expect(onActivity).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

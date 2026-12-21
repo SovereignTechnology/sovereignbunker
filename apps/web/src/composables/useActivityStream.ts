@@ -70,18 +70,48 @@ export function connectActivityStream(handlers: ActivityStreamHandlers): () => v
 }
 
 /**
+ * After a view's stream is refused (429 when the account has its streams open, 503 when the server has
+ * no capacity or no Redis) or drops, try again this often: the server's `Retry-After` is 30 s. Each try
+ * first refreshes the view once, so a view with no stream still moves at this rate.
+ */
+export const RECONNECT_MS = 30_000;
+
+/**
  * Subscribe to server-sent activity events (e.g. connection used, new connection, request held for
  * approval) for the life of a component. When Redis is configured the server pushes an event so the
- * UI can refetch. Calls onActivity when an event is received.
+ * UI can refetch. Calls onActivity when an event is received, and once per reconnect attempt while
+ * the stream is down (see RECONNECT_MS).
  */
 export function useActivityStream(onActivity: () => void) {
   let stop: (() => void) | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let active = false;
+
+  const connect = () => {
+    stop?.();
+    stop = connectActivityStream({
+      onActivity,
+      onUnavailable: () => {
+        if (!active || retry) return;
+        retry = setTimeout(() => {
+          retry = null;
+          if (!active) return;
+          onActivity();
+          connect();
+        }, RECONNECT_MS);
+      },
+    });
+  };
 
   onMounted(() => {
-    stop = connectActivityStream({ onActivity });
+    active = true;
+    connect();
   });
 
   onUnmounted(() => {
+    active = false;
+    if (retry) clearTimeout(retry);
+    retry = null;
     stop?.();
     stop = null;
   });
