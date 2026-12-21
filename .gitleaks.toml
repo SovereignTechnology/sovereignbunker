@@ -1,35 +1,41 @@
 # gitleaks: `gitleaks dir .` / `gitleaks git . --log-opts=HEAD` from the repo root.
-# Every allowlist is condition = "AND": the rule AND the exact file AND the exact fixture value must
-# all match, so any other value in these files, or any file not listed, still fails. All of these came
+# Every allowlist is condition = "AND": the rule AND the exact file AND the fixture line's field and value
+# shape must all match, so another field, a value of another shape, or any file not listed still fails.
+# No fixture value is copied in here (review policy: no key literals, even in config). All of these came
 # from upstream Bunker46 commits (already public there). repo-scan 2026-12, R-15.
+# gitleaks hands a line target over with its line breaks, hence `\s*` inside the anchors.
 
 [extend]
 useDefault = true
 
 [[allowlists]]
-description = 'Throwaway JWT_SECRET / ENCRYPTION_KEY of the CI e2e job (upstream Bunker46)'
+description = 'Throwaway JWT_SECRET / ENCRYPTION_KEY of the CI e2e job, self-describing "ci-...-for-e2e" placeholders (upstream Bunker46)'
 condition = "AND"
 targetRules = ["generic-api-key"]
 paths = ['''^\.github/workflows/ci\.yml$''']
-regexes = ['''^ci\-encryption\-key\-min\-32\-chars\-for\-e2e$''', '''^ci\-jwt\-secret\-min\-32\-chars\-long\-for\-e2e$''']
+regexTarget = "line"
+regexes = ['''^\s*(JWT_SECRET|ENCRYPTION_KEY): ci-[a-z0-9-]+-for-e2e\s*$''']
 
 [[allowlists]]
 description = 'TEST_JWT_SECRET of the auth service unit test (upstream Bunker46)'
 condition = "AND"
 targetRules = ["generic-api-key"]
 paths = ['''^apps/server/src/auth/auth\.service\.spec\.ts$''']
-regexes = ['''^test\-jwt\-secret\-at\-least\-32\-characters\-long$''']
+regexTarget = "line"
+regexes = ['''^\s*const TEST_JWT_SECRET = '[a-z0-9-]{43}';\s*$''']
 
 [[allowlists]]
 description = '"strongSecrets" the env-schema test feeds to its production strength check (upstream Bunker46)'
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''^packages/config/src/server\-env\.spec\.ts$''']
-regexes = ['''^Lp3n8Bx1qT6yV2aD7gH4jK9cM5sW0fR3eZ8uI2oN7bC$''', '''^Vq8c3Jt0pN7xR2wL5kZ9bH4dM6sA1eF3gC8uY2nB7oP$''', '''^Zr4m9Kx2tQ7yW1aS6dG3hJ8bN5cV0fL2eR9pU4iO7kX$''']
+paths = ['''^packages/config/src/server-env\.spec\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*(JWT_SECRET|JWT_REFRESH_SECRET|ENCRYPTION_KEY): '[A-Za-z0-9]{43}',\s*$''']
 
 [[allowlists]]
 description = 'NIP-46 connection "secret" fields in the e2e/screenshot API fixture (upstream Bunker46)'
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''^apps/web/e2e/fixtures/connections\-api\.json$''']
-regexes = ['''^79c27aa7b5eb21f463fd504fb0f5bca8$''', '''^9f801533f81c0e3da8866e7a72eb92ab$''', '''^f32a3f6a071c8a82d9ca7c5581ea2592$''', '''^sec\-f325c057\-3de5\-401f\-9c64\-36c8bb62b043$''', '''^xMCt7Va1Os6L$''']
+paths = ['''^apps/web/e2e/fixtures/connections-api\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"secret": "([A-Za-z0-9]{12}|[a-z0-9]{32}|[a-z0-9-]{40})",?\s*$''']
