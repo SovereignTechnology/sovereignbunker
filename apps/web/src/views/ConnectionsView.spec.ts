@@ -305,6 +305,25 @@ describe('ConnectionsView — key choice across background refreshes', () => {
     w.unmount();
   });
 
+  it('applies an older read that answers while a newer one is still pending', async () => {
+    const w = await mountKeys();
+    const THIRD = { ...KEY, id: 'key-3', label: 'Third' };
+    const pending: Array<(v: unknown) => void> = [];
+    apiGet.mockImplementation((path: string) =>
+      path === '/connections' ? Promise.resolve([]) : new Promise((r) => pending.push(r)),
+    );
+    stream.onActivity!();
+    stream.onActivity!();
+    await flushPromises();
+    pending[0]!([KEY, OTHER, THIRD]);
+    await flushPromises();
+    expect(w.findAll('option').map((o) => o.attributes('value'))).toContain(THIRD.id);
+    pending[1]!([KEY, OTHER]);
+    await flushPromises();
+    expect(w.findAll('option').map((o) => o.attributes('value'))).not.toContain(THIRD.id);
+    w.unmount();
+  });
+
   it('does not put the default back after a vanished key cleared the choice', async () => {
     const w = await mountKeys();
     await w.get('select').setValue(OTHER.id);

@@ -139,8 +139,27 @@ function onQrDecoded(uri: string) {
   if (!bunkerUri.value) bunkerUri.value = uri;
 }
 
-/** Each load takes a number; only the latest one started may apply its answer. */
-let loadSeq = 0;
+/**
+ * Reads overlap (mount, activity events, a reopened stream, the Refresh button, after an import) and can
+ * answer out of order. Each read takes a number, and its answer applies unless a read started later has
+ * already been applied: an older answer never replaces a newer one, and a slow read still lands when
+ * nothing newer has.
+ */
+let readSeq = 0;
+let connectionsApplied = 0;
+let keysApplied = 0;
+
+function applyConnections(seq: number, conns: Connection[]) {
+  if (seq < connectionsApplied) return;
+  connectionsApplied = seq;
+  connections.value = conns;
+}
+
+async function readConnections() {
+  const seq = ++readSeq;
+  applyConnections(seq, await api.get<Connection[]>('/connections'));
+}
+
 /**
  * Set when a refresh cleared a key that disappeared: the default must not fill in again by itself,
  * or the picker would change under the operator. Cleared when they pick a key or enter a form again.
@@ -152,16 +171,16 @@ watch(selectedKeyId, (id) => {
 });
 
 async function loadConnectionsAndKeys() {
-  const seq = ++loadSeq;
+  const seq = ++readSeq;
   try {
     const [conns, keys] = await Promise.all([
       api.get<Connection[]>('/connections'),
       api.get<NsecKey[]>('/connections/nsec-keys'),
     ]);
-    // Refreshes overlap (activity events, stream retries) and can answer out of order: an older
-    // answer must not replace a newer one, nor clear a key the operator chose from it.
-    if (seq !== loadSeq) return;
-    connections.value = conns;
+    applyConnections(seq, conns);
+    // An older key list must not replace a newer one, nor clear a key the operator chose from it.
+    if (seq < keysApplied) return;
+    keysApplied = seq;
     nsecKeys.value = keys;
     // Never overwrite a key the operator chose while it still exists. If it is gone, clear it so
     // they choose again; the default fills in only when nothing was chosen or cleared.
@@ -180,7 +199,7 @@ async function loadConnectionsAndKeys() {
   } catch {
     // ignore
   } finally {
-    if (seq === loadSeq) loading.value = false;
+    loading.value = false;
   }
 }
 
@@ -347,7 +366,7 @@ async function importConnection() {
       type: parsed.type,
     });
 
-    connections.value = await api.get<Connection[]>('/connections');
+    await readConnections();
     reset();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Failed to create connection';
@@ -357,7 +376,7 @@ async function importConnection() {
 }
 
 async function refreshConnections() {
-  connections.value = await api.get<Connection[]>('/connections');
+  await readConnections();
 }
 
 function statusVariant(status: string) {

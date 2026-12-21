@@ -40,13 +40,20 @@ const GATED_METHODS = GATED_PERMISSION_METHODS;
 
 type Perm = { method: string; kind?: number | null; allowed?: boolean };
 
+// Only the latest reload may apply: an activity-triggered GET that started before a permission change
+// must not land after it and bring the old list (and a revoked grant) back.
+let latestReload = 0;
 onMounted(async () => {
+  // The first read takes part in the reload ordering below: a reload that starts while it is
+  // pending (an activity event, a reopened stream) and lands first must not be replaced by it.
+  const seq = ++latestReload;
   try {
     const [conn, logsRes] = await Promise.all([
       api.get(`/connections/${route.params.id}`),
       api.get<any>(`/connections/${route.params.id}/logs?limit=50`).catch(() => ({ data: [] })),
     ]);
-    connection.value = conn;
+    // Still applied when nothing has landed yet, so a reload that fails cannot leave the page empty.
+    if (seq === latestReload || connection.value === null) connection.value = conn;
     logs.value = logsRes.data || [];
   } catch {
     router.push('/connections');
@@ -75,9 +82,6 @@ function isMethodAllKinds(method: string) {
 
 const wirePerm = (p: Perm) => ({ method: p.method, ...(p.kind != null ? { kind: p.kind } : {}) });
 
-// Only the latest reload may apply: an activity-triggered GET that started before a permission change
-// must not land after it and bring the old list (and a revoked grant) back.
-let latestReload = 0;
 async function reloadConnection() {
   const seq = ++latestReload;
   const fresh = await api.get<any>(`/connections/${route.params.id}`);

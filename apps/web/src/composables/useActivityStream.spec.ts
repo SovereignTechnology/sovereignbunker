@@ -157,7 +157,7 @@ describe('useActivityStream', () => {
     vi.unstubAllGlobals();
   });
 
-  it('after a refusal, refreshes once and reconnects every 30 s until a stream is up', async () => {
+  it('after refusals, retries every 30 s without reading, and refreshes once when a stream is up', async () => {
     const sse = sseBody();
     fetchMock
       .mockResolvedValueOnce(refused)
@@ -169,25 +169,24 @@ describe('useActivityStream', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(RECONNECT_MS - 1);
-    expect(onActivity).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(onActivity).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onActivity).not.toHaveBeenCalled();
 
+    // Up again: one refresh for what was missed, then no more retries while it stays open.
     await vi.advanceTimersByTimeAsync(RECONNECT_MS);
-    expect(onActivity).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-
-    // Up again: no more retries while the stream stays open.
+    expect(onActivity).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(RECONNECT_MS * 3);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     sse.push('data: activity\n\n');
     await vi.advanceTimersByTimeAsync(0);
-    expect(onActivity).toHaveBeenCalledTimes(3);
+    expect(onActivity).toHaveBeenCalledTimes(2);
     wrapper.unmount();
   });
 
-  it('reconnects after an open stream ends', async () => {
+  it('a first open reads nothing; after a stream ends it reconnects and refreshes once', async () => {
     const first = sseBody();
     const second = sseBody();
     fetchMock
@@ -196,10 +195,11 @@ describe('useActivityStream', () => {
     const onActivity = vi.fn();
     const wrapper = mountWith(onActivity);
     await vi.advanceTimersByTimeAsync(0);
+    expect(onActivity).not.toHaveBeenCalled();
     first.end();
     await vi.advanceTimersByTimeAsync(RECONNECT_MS);
-    expect(onActivity).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onActivity).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 
