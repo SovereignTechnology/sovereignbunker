@@ -286,6 +286,42 @@ describe('ConnectionsView — key choice across background refreshes', () => {
     w.unmount();
   });
 
+  it('ignores an older refresh that answers after a newer one', async () => {
+    const w = await mountKeys();
+    await w.get('select').setValue(OTHER.id);
+    const pending: Array<(v: unknown) => void> = [];
+    apiGet.mockImplementation((path: string) =>
+      path === '/connections' ? Promise.resolve([]) : new Promise((r) => pending.push(r)),
+    );
+    stream.onActivity!();
+    stream.onActivity!();
+    await flushPromises();
+    pending[1]!([KEY, OTHER]);
+    await flushPromises();
+    pending[0]!([KEY]); // the older answer, without the chosen key
+    await flushPromises();
+    expect(chosenKey(w)).toBe(OTHER.id);
+    expect(w.findAll('option').map((o) => o.attributes('value'))).toContain(OTHER.id);
+    w.unmount();
+  });
+
+  it('does not put the default back after a vanished key cleared the choice', async () => {
+    const w = await mountKeys();
+    await w.get('select').setValue(OTHER.id);
+    keys = [KEY];
+    stream.onActivity!();
+    await flushPromises();
+    stream.onActivity!();
+    await flushPromises();
+    expect(chosenKey(w)).not.toBe(KEY.id);
+    // A fresh pick is kept across later refreshes.
+    await w.get('select').setValue(KEY.id);
+    stream.onActivity!();
+    await flushPromises();
+    expect(chosenKey(w)).toBe(KEY.id);
+    w.unmount();
+  });
+
   it('asks for a fresh choice when the chosen key disappears', async () => {
     const w = await mountKeys();
     await w.get('select').setValue(OTHER.id);

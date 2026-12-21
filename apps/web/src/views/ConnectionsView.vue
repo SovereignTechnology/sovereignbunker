@@ -139,27 +139,48 @@ function onQrDecoded(uri: string) {
   if (!bunkerUri.value) bunkerUri.value = uri;
 }
 
+/** Each load takes a number; only the latest one started may apply its answer. */
+let loadSeq = 0;
+/**
+ * Set when a refresh cleared a key that disappeared: the default must not fill in again by itself,
+ * or the picker would change under the operator. Cleared when they pick a key or enter a form again.
+ */
+let keyChoiceCleared = false;
+
+watch(selectedKeyId, (id) => {
+  if (id) keyChoiceCleared = false;
+});
+
 async function loadConnectionsAndKeys() {
+  const seq = ++loadSeq;
   try {
     const [conns, keys] = await Promise.all([
       api.get<Connection[]>('/connections'),
       api.get<NsecKey[]>('/connections/nsec-keys'),
     ]);
+    // Refreshes overlap (activity events, stream retries) and can answer out of order: an older
+    // answer must not replace a newer one, nor clear a key the operator chose from it.
+    if (seq !== loadSeq) return;
     connections.value = conns;
     nsecKeys.value = keys;
-    // This also runs as a background refresh (activity events, stream retries): never overwrite a
-    // key the operator chose while it still exists. If it is gone, clear it so they choose again;
-    // the default fills in only when nothing is chosen.
+    // Never overwrite a key the operator chose while it still exists. If it is gone, clear it so
+    // they choose again; the default fills in only when nothing was chosen or cleared.
     const chosen = selectedKeyId.value;
     if (chosen && !keys.some((k) => k.id === chosen)) {
       selectedKeyId.value = '';
-    } else if (!chosen && ui.defaultKeyId && keys.some((k) => k.id === ui.defaultKeyId)) {
+      keyChoiceCleared = true;
+    } else if (
+      !chosen &&
+      !keyChoiceCleared &&
+      ui.defaultKeyId &&
+      keys.some((k) => k.id === ui.defaultKeyId)
+    ) {
       selectedKeyId.value = ui.defaultKeyId;
     }
   } catch {
     // ignore
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
@@ -252,6 +273,7 @@ function reset() {
 
 function enterMode(m: 'generate' | 'import') {
   mode.value = m;
+  keyChoiceCleared = false;
   // pre-select default key when entering a mode
   if (
     !selectedKeyId.value &&
