@@ -132,8 +132,8 @@ describe('EventsController.stream — open stream cap', () => {
       .value) as ReturnType<typeof vi.fn>;
     first.raw.emit('close');
     first.raw.emit('close');
+    await vi.waitFor(() => expect(slots.openFor('u1')).toBe(1));
     expect(unsubscribe).toHaveBeenCalledTimes(1);
-    expect(slots.openFor('u1')).toBe(1);
     expect(streaming(await open('u1'))).toBe(true);
   });
 
@@ -171,15 +171,43 @@ describe('EventsController.stream — open stream cap', () => {
   });
 
   it('frees the slot at once when the client left before the stream started', async () => {
-    const unsubscribe = vi.fn();
-    eventsService.subscribeUserActivity.mockResolvedValue(unsubscribe);
     jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
     const reply = makeReply();
     reply.raw.destroyed = true;
     const req = { headers: { authorization: 'Bearer t' }, raw: new EventEmitter() };
     await controller.stream(req as unknown as FastifyRequest, reply as unknown as FastifyReply);
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(eventsService.subscribeUserActivity).not.toHaveBeenCalled();
     expect(slots.open).toBe(0);
     expect(streaming(reply)).toBe(false);
+  });
+
+  it('cancels a SUBSCRIBE in flight when the client leaves, and holds the slot until it is closed', async () => {
+    const setup = Promise.withResolvers<(() => Promise<void>) | null>();
+    eventsService.subscribeUserActivity.mockReturnValue(setup.promise);
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
+    const reply = makeReply();
+    const req = { headers: { authorization: 'Bearer t' }, raw: new EventEmitter() };
+    const pending = controller.stream(
+      req as unknown as FastifyRequest,
+      reply as unknown as FastifyReply,
+    );
+    await vi.waitFor(() => expect(eventsService.subscribeUserActivity).toHaveBeenCalledTimes(1));
+    const signal = eventsService.subscribeUserActivity.mock.calls[0]![2] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    reply.raw.emit('close');
+    expect(signal.aborted).toBe(true);
+    expect(slots.open).toBe(1);
+
+    // The subscriber still had to be closed (here it won the race against the cancel).
+    const closed = Promise.withResolvers<void>();
+    const close = vi.fn(() => closed.promise);
+    setup.resolve(close);
+    await pending;
+    expect(reply.raw.writeHead).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(slots.open).toBe(1);
+    closed.resolve();
+    await vi.waitFor(() => expect(slots.open).toBe(0));
   });
 });

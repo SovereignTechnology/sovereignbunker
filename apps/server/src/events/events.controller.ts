@@ -61,39 +61,50 @@ export class EventsController {
       }
       return;
     }
-    let streaming = false;
-    const subscription = await this.eventsService.subscribeUserActivity(userId, () => {
-      if (!streaming) return;
-      try {
-        (reply.raw as NodeJS.WritableStream).write('data: activity\n\n');
-      } catch {
-        // client may have disconnected
-      }
-    });
     if (reply.raw.destroyed || reply.raw.socket?.destroyed === true) {
-      subscription?.();
+      // Gone before anything was set up: no 'close' will come, and nothing needs closing.
       slot.release();
       return;
     }
+    let streaming = false;
+    const abort = new AbortController();
+    const setup = this.eventsService.subscribeUserActivity(
+      userId,
+      () => {
+        if (!streaming) return;
+        try {
+          (reply.raw as NodeJS.WritableStream).write('data: activity\n\n');
+        } catch {
+          // client may have disconnected
+        }
+      },
+      abort.signal,
+    );
+    let finished = false;
+    // The one way out once the slot is taken: stop delivery, cancel a SUBSCRIBE still in flight,
+    // close the subscriber, and only then give the slot back, so the cap also bounds Redis
+    // connections. Registered on the response before the SUBSCRIBE is awaited, so a client that
+    // leaves during setup cancels it. (The response closes whenever the client goes away.)
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      streaming = false;
+      abort.abort();
+      void setup
+        .then((close) => close?.())
+        .catch(() => undefined)
+        .finally(() => slot.release());
+    };
+    reply.raw.on('close', finish);
+    const subscription = await setup;
+    if (finished) return;
     if (!subscription) {
+      // No subscriber was opened: nothing to close, so the slot goes back now.
+      finished = true;
       slot.release();
       reply.status(503).send({ message: 'Events service unavailable' });
       return;
     }
-    let subscribed = true;
-    const unsubscribe = () => {
-      if (!subscribed) return;
-      subscribed = false;
-      subscription();
-    };
-    // The response closes when the client goes away: that frees the slot. The request's own
-    // 'close' keeps ending the Redis subscription as before.
-    const done = () => {
-      unsubscribe();
-      slot.release();
-    };
-    req.raw.on('close', unsubscribe);
-    reply.raw.on('close', done);
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
