@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import Redis from 'ioredis';
 
 const CHANNEL_PREFIX = 'bunker46:user:';
+const SUBSCRIBE_TIMEOUT_MS = 5_000;
 
 @Injectable()
 export class EventsService implements OnModuleDestroy {
@@ -44,19 +45,20 @@ export class EventsService implements OnModuleDestroy {
     return this.publisher != null;
   }
 
-  subscribeUserActivity(userId: string, onMessage: () => void): (() => void) | null {
+  async subscribeUserActivity(userId: string, onMessage: () => void): Promise<(() => void) | null> {
     if (!this.publisher) return null;
-    const channel = this.channelForUser(userId);
-    const subscriber = this.publisher.duplicate();
-    subscriber.subscribe(channel, (err) => {
-      if (err) this.logger.warn(`Redis subscribe failed: ${err}`);
-    });
-    subscriber.on('message', (_ch, _message) => {
-      onMessage();
-    });
-    return () => {
-      subscriber.unsubscribe(channel);
-      subscriber.quit();
-    };
+    let subscriber: Redis | undefined;
+    try {
+      // Bound the wait even when Redis is reconnecting and queues the command.
+      subscriber = this.publisher.duplicate({ commandTimeout: SUBSCRIBE_TIMEOUT_MS });
+      subscriber.on('message', onMessage);
+      await subscriber.subscribe(this.channelForUser(userId));
+      const connectedSubscriber = subscriber;
+      return () => connectedSubscriber.disconnect();
+    } catch (err) {
+      subscriber?.disconnect();
+      this.logger.warn(`Redis subscribe failed: ${err}`);
+      return null;
+    }
   }
 }

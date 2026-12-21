@@ -108,7 +108,7 @@ describe('EventsController.stream — open stream cap', () => {
   beforeEach(() => {
     eventsService = {
       isAvailable: vi.fn().mockReturnValue(true),
-      subscribeUserActivity: vi.fn(() => vi.fn()),
+      subscribeUserActivity: vi.fn(async () => vi.fn()),
     };
     jwtService = { verifyAsync: vi.fn() };
     controller = new EventsController(
@@ -128,9 +128,8 @@ describe('EventsController.stream — open stream cap', () => {
     expect(refused.header).toHaveBeenCalledWith('Retry-After', '30');
     expect(eventsService.subscribeUserActivity).toHaveBeenCalledTimes(2);
 
-    const unsubscribe = eventsService.subscribeUserActivity.mock.results[0]!.value as ReturnType<
-      typeof vi.fn
-    >;
+    const unsubscribe = (await eventsService.subscribeUserActivity.mock.results[0]!
+      .value) as ReturnType<typeof vi.fn>;
     first.raw.emit('close');
     first.raw.emit('close');
     expect(unsubscribe).toHaveBeenCalledTimes(1);
@@ -149,15 +148,31 @@ describe('EventsController.stream — open stream cap', () => {
   });
 
   it('gives the slot back when the subscription cannot be made', async () => {
-    eventsService.subscribeUserActivity.mockReturnValue(null);
-    const reply = await open('u1');
+    const { promise, resolve } = Promise.withResolvers<null>();
+    eventsService.subscribeUserActivity.mockReturnValue(promise);
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
+    const reply = makeReply();
+    const req = { headers: { authorization: 'Bearer t' }, raw: new EventEmitter() };
+    const pending = controller.stream(
+      req as unknown as FastifyRequest,
+      reply as unknown as FastifyReply,
+    );
+    await vi.waitFor(() => expect(eventsService.subscribeUserActivity).toHaveBeenCalledTimes(1));
+    expect(slots.open).toBe(1);
+    expect(reply.raw.writeHead).not.toHaveBeenCalled();
+    expect(reply.raw.write).not.toHaveBeenCalled();
+
+    resolve(null);
+    await pending;
     expect(reply.status).toHaveBeenCalledWith(503);
+    expect(reply.send).toHaveBeenCalledOnce();
+    expect(reply.raw.writeHead).not.toHaveBeenCalled();
     expect(slots.open).toBe(0);
   });
 
   it('frees the slot at once when the client left before the stream started', async () => {
     const unsubscribe = vi.fn();
-    eventsService.subscribeUserActivity.mockReturnValue(unsubscribe);
+    eventsService.subscribeUserActivity.mockResolvedValue(unsubscribe);
     jwtService.verifyAsync.mockResolvedValue({ sub: 'u1' });
     const reply = makeReply();
     reply.raw.destroyed = true;

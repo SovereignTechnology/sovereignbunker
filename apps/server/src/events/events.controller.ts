@@ -61,13 +61,20 @@ export class EventsController {
       }
       return;
     }
-    const subscription = this.eventsService.subscribeUserActivity(userId, () => {
+    let streaming = false;
+    const subscription = await this.eventsService.subscribeUserActivity(userId, () => {
+      if (!streaming) return;
       try {
         (reply.raw as NodeJS.WritableStream).write('data: activity\n\n');
       } catch {
         // client may have disconnected
       }
     });
+    if (reply.raw.destroyed || reply.raw.socket?.destroyed === true) {
+      subscription?.();
+      slot.release();
+      return;
+    }
     if (!subscription) {
       slot.release();
       reply.status(503).send({ message: 'Events service unavailable' });
@@ -87,11 +94,6 @@ export class EventsController {
     };
     req.raw.on('close', unsubscribe);
     reply.raw.on('close', done);
-    if (reply.raw.destroyed || reply.raw.socket?.destroyed === true) {
-      // Gone before the listeners were attached: no 'close' will come.
-      done();
-      return;
-    }
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -99,5 +101,6 @@ export class EventsController {
       'X-Accel-Buffering': 'no',
     });
     (reply.raw as NodeJS.WritableStream).write('data: connected\n\n');
+    streaming = true;
   }
 }
