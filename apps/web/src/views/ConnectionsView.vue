@@ -147,7 +147,13 @@ async function loadConnectionsAndKeys() {
     ]);
     connections.value = conns;
     nsecKeys.value = keys;
-    if (ui.defaultKeyId && keys.some((k) => k.id === ui.defaultKeyId)) {
+    // This also runs as a background refresh (activity events, stream retries): never overwrite a
+    // key the operator chose while it still exists. If it is gone, clear it so they choose again;
+    // the default fills in only when nothing is chosen.
+    const chosen = selectedKeyId.value;
+    if (chosen && !keys.some((k) => k.id === chosen)) {
+      selectedKeyId.value = '';
+    } else if (!chosen && ui.defaultKeyId && keys.some((k) => k.id === ui.defaultKeyId)) {
       selectedKeyId.value = ui.defaultKeyId;
     }
   } catch {

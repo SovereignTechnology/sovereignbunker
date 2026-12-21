@@ -148,7 +148,7 @@ describe('useActivityStream', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    mockAuth.mockReturnValue({ accessToken: 'tok' });
+    mockAuth.mockReturnValue({ accessToken: crypto.randomUUID() });
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });

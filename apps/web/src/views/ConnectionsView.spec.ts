@@ -11,11 +11,17 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   useRoute: () => ({ query: {}, path: '/connections' }),
 }));
-vi.mock('@/composables/useActivityStream', () => ({ useActivityStream: () => undefined }));
+const stream = vi.hoisted(() => ({ onActivity: undefined as undefined | (() => void) }));
+vi.mock('@/composables/useActivityStream', () => ({
+  useActivityStream: (cb: () => void) => {
+    stream.onActivity = cb;
+  },
+}));
 vi.mock('qrcode', () => ({ toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,AAAA') }));
 
 import ConnectionsView from './ConnectionsView.vue';
 import { $approvalsCanAsk } from '@/stores/approvals';
+import { useUiStore } from '@/stores/ui';
 
 const CLIENT = 'b'.repeat(64);
 const KEY = {
@@ -246,5 +252,48 @@ describe('ConnectionsView: generating a bunker:// URI', () => {
     } finally {
       $approvalsCanAsk.set(true);
     }
+  });
+});
+
+describe('ConnectionsView — key choice across background refreshes', () => {
+  const OTHER = { ...KEY, id: 'key-2', label: 'Other' };
+  let keys: (typeof KEY)[];
+
+  beforeEach(() => {
+    keys = [KEY, OTHER];
+    apiGet.mockReset();
+    apiGet.mockImplementation(async (path: string) => (path === '/connections' ? [] : keys));
+    useUiStore().setDefaultKey(KEY.id);
+  });
+
+  const mountKeys = async () => {
+    const w = mount(ConnectionsView, {
+      global: { stubs: { PubkeyDisplay: true, RouterLink: true, 'router-link': true } },
+    });
+    await flushPromises();
+    await button(w, 'Use Nostrconnect URI').trigger('click');
+    return w;
+  };
+  const chosenKey = (w: VueWrapper) => (w.get('select').element as HTMLSelectElement).value;
+
+  it('keeps the key the operator chose when the list refreshes in the background', async () => {
+    const w = await mountKeys();
+    expect(chosenKey(w)).toBe(KEY.id);
+    await w.get('select').setValue(OTHER.id);
+    stream.onActivity!();
+    await flushPromises();
+    expect(chosenKey(w)).toBe(OTHER.id);
+    w.unmount();
+  });
+
+  it('asks for a fresh choice when the chosen key disappears', async () => {
+    const w = await mountKeys();
+    await w.get('select').setValue(OTHER.id);
+    keys = [KEY];
+    stream.onActivity!();
+    await flushPromises();
+    expect(chosenKey(w)).not.toBe(OTHER.id);
+    expect(chosenKey(w)).not.toBe(KEY.id);
+    w.unmount();
   });
 });
