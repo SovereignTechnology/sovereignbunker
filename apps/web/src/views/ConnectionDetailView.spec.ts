@@ -19,8 +19,11 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'conn-1' } }),
   useRouter: () => ({ push: vi.fn() }),
 }));
+const stream = vi.hoisted(() => ({ onActivity: undefined as undefined | (() => void) }));
 vi.mock('@/composables/useActivityStream', () => ({
-  useActivityStream: () => undefined,
+  useActivityStream: (cb: () => void) => {
+    stream.onActivity = cb;
+  },
   connectActivityStream: () => () => undefined,
 }));
 
@@ -253,5 +256,70 @@ describe('ConnectionDetailView: requests a client filed', () => {
     await button(w, '×').trigger('click');
     await flushPromises();
     expect(w.get('[data-testid="perm-error"]').text()).toContain('Invalid permissions list');
+  });
+});
+
+describe('ConnectionDetailView: the first read and reloads', () => {
+  beforeEach(() => {
+    for (const fn of [apiGet, apiPost, apiPut, apiPatch, apiDelete]) fn.mockReset();
+  });
+
+  it('a reload that lands while the first read is pending is not replaced by it', async () => {
+    const older = connection([pending('sign_event', 1)]);
+    const newer = connection([granted('sign_event', 1)]);
+    let releaseLogs!: (v: unknown) => void;
+    let firstRead = true;
+    apiGet.mockImplementation((path: string) => {
+      if (path.includes('/logs'))
+        return new Promise((r) => {
+          releaseLogs = r;
+        });
+      if (firstRead) {
+        firstRead = false;
+        return Promise.resolve(older);
+      }
+      return Promise.resolve(newer);
+    });
+    const w = mount(ConnectionDetailView, {
+      global: {
+        stubs: { PubkeyDisplay: true, RouterLink: true, 'router-link': true, AlertDialog: true },
+      },
+    });
+    await flushPromises();
+    stream.onActivity!();
+    await flushPromises();
+    releaseLogs({ data: [] });
+    await flushPromises();
+    expect(approveButtons(w)).toHaveLength(0);
+    w.unmount();
+  });
+
+  it('keeps the first read when a reload started meanwhile fails', async () => {
+    const only = connection([pending('sign_event', 1)]);
+    let releaseLogs!: (v: unknown) => void;
+    let firstRead = true;
+    apiGet.mockImplementation((path: string) => {
+      if (path.includes('/logs'))
+        return new Promise((r) => {
+          releaseLogs = r;
+        });
+      if (firstRead) {
+        firstRead = false;
+        return Promise.resolve(only);
+      }
+      return Promise.reject(new Error('offline'));
+    });
+    const w = mount(ConnectionDetailView, {
+      global: {
+        stubs: { PubkeyDisplay: true, RouterLink: true, 'router-link': true, AlertDialog: true },
+      },
+    });
+    await flushPromises();
+    stream.onActivity!();
+    await flushPromises();
+    releaseLogs({ data: [] });
+    await flushPromises();
+    expect(approveButtons(w)).toHaveLength(1);
+    w.unmount();
   });
 });
