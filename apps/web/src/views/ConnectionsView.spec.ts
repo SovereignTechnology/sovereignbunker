@@ -34,8 +34,10 @@ const uri = (perms?: string) =>
   `nostrconnect://${CLIENT}?relay=${encodeURIComponent('wss://relay.example.com')}&secret=s3cret&name=BIES` +
   (perms === undefined ? '' : `&perms=${encodeURIComponent(perms)}`);
 
-async function mountView() {
-  apiGet.mockImplementation(async (path: string) => (path === '/connections' ? [] : [KEY]));
+async function mountView(connections: unknown[] = []) {
+  apiGet.mockImplementation(async (path: string) =>
+    path === '/connections' ? connections : [KEY],
+  );
   apiPost.mockImplementation(async (path: string) => {
     if (path === '/bunker/parse-uri') {
       return {
@@ -67,6 +69,38 @@ async function openImport(w: VueWrapper, perms?: string) {
   await w.get('select').setValue('key-1');
   await flushPromises();
 }
+
+describe('ConnectionsView: how a connection ended', () => {
+  const row = (id: string, loggedOutAt: string | null) => ({
+    id,
+    name: id,
+    status: 'REVOKED',
+    loggedOutAt,
+    clientPubkey: CLIENT,
+    relays: [],
+    loggingEnabled: false,
+    createdAt: '2026-11-01T00:00:00Z',
+    nsecKey: KEY,
+    permissions: [],
+    _count: { logs: 3 },
+  });
+
+  it('tells an app that logged out from one the operator revoked', async () => {
+    const w = await mountView([row('left', '2026-12-30T10:00:00Z'), row('revoked', null)]);
+    const [left, revoked] = ['left', 'revoked'].map((name) =>
+      w
+        .findAll('h3')
+        .find((h) => h.text() === name)!
+        .element.closest('.cursor-pointer')!,
+    );
+    expect(left!.textContent).toContain('LOGGED OUT');
+    expect(left!.textContent).toContain('Logged out by the app');
+    expect(left!.textContent).not.toContain('REVOKED');
+    expect(left!.textContent).toContain('3 logs');
+    expect(revoked!.textContent).toContain('REVOKED');
+    expect(revoked!.textContent).not.toContain('ogged out');
+  });
+});
 
 describe('ConnectionsView: importing a nostrconnect:// URI', () => {
   beforeEach(() => {

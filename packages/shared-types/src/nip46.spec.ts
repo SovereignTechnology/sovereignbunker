@@ -33,6 +33,7 @@ describe('Nip46RequestSchema', () => {
       'nip44_encrypt',
       'nip44_decrypt',
       'switch_relays',
+      'logout',
     ] as const;
     for (const method of methods) {
       const result = Nip46RequestSchema.safeParse({ id: '1', method, params: [] });

@@ -709,9 +709,12 @@ describe('previewRequest', () => {
     expect(preview.peerNpub).toBeUndefined();
   });
 
-  it.each(['ping', 'connect', 'get_public_key', 'switch_relays'])('has none for %s', (method) => {
-    expect(previewRequest(method, [])).toBeUndefined();
-  });
+  it.each(['ping', 'connect', 'get_public_key', 'switch_relays', 'logout'])(
+    'has none for %s',
+    (method) => {
+      expect(previewRequest(method, [])).toBeUndefined();
+    },
+  );
 });
 
 describe('holdBlocker', () => {
@@ -789,7 +792,10 @@ describe('holdBlocker', () => {
     },
   );
 
-  it.each(['ping', 'connect', 'get_public_key', 'switch_relays'])('has no opinion on %s', (m) => {
-    expect(holdBlocker(m, [])).toBeUndefined();
-  });
+  it.each(['ping', 'connect', 'get_public_key', 'switch_relays', 'logout'])(
+    'has no opinion on %s',
+    (m) => {
+      expect(holdBlocker(m, [])).toBeUndefined();
+    },
+  );
 });

@@ -27,7 +27,7 @@ export function splitUriPermissions(raw: string | null | undefined): {
   const flagged: PermissionDescriptor[] = [];
   const seen = new Set<string>();
   for (const p of raw ? parsePermissionList(raw) : []) {
-    // connect, ping, get_public_key and switch_relays need no grant.
+    // connect, ping, get_public_key, switch_relays and logout need no grant.
     if (!isGatedMethod(p.method)) continue;
     if (p.kind !== undefined && !(Number.isInteger(p.kind) && p.kind >= 0)) continue;
     const key = `${p.method}:${p.kind ?? ''}`;

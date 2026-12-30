@@ -72,7 +72,7 @@ export function checkPermission(
 
 /**
  * The methods the signer gates behind an explicit permission (default-deny). The others (connect,
- * ping, get_public_key, switch_relays) are always available, so they never need granting.
+ * ping, get_public_key, switch_relays, logout) are always available, so they never need granting.
  */
 export const GATED_PERMISSION_METHODS = [
   'sign_event',

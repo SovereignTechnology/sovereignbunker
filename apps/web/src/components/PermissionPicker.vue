@@ -15,8 +15,8 @@ import Input from '@/components/ui/Input.vue';
  * What a connection is allowed to do, chosen by the operator before it is created (the bunker:// URI
  * being generated, or a nostrconnect:// URI being imported). The operator is authoritative: what is
  * picked here is GRANTED when the connection is made, and everything else is refused, or, with
- * "ask me" on, held for the operator to decide. connect, ping, get_public_key and switch_relays are
- * always available.
+ * "ask me" on, held for the operator to decide. connect, ping, get_public_key, switch_relays and
+ * logout are always available.
  */
 const permissions = defineModel<PermissionDescriptor[]>('permissions', { required: true });
 /** Hold a request the connection has no permission for, instead of refusing it (approvalMode ASK). */
@@ -112,8 +112,8 @@ function chooseLogin(choice: 'ask' | 'always') {
     <div>
       <label class="text-sm font-medium mb-1.5 block">Permissions</label>
       <p class="text-xs text-muted-foreground mb-2">
-        Granted to this connection when it connects. connect, ping, get_public_key and switch_relays
-        are always available.
+        Granted to this connection when it connects. connect, ping, get_public_key, switch_relays
+        and logout are always available.
       </p>
 
       <div v-if="permissions.length" class="flex flex-wrap gap-2 mb-3" data-testid="perm-chips">

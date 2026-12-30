@@ -10,6 +10,7 @@ export const Nip46Method = z.enum([
   'nip44_encrypt',
   'nip44_decrypt',
   'switch_relays',
+  'logout',
 ]);
 export type Nip46Method = z.infer<typeof Nip46Method>;
 

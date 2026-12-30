@@ -346,6 +346,21 @@ export class BunkerRpcHandler {
           break;
         }
 
+        case 'logout': {
+          // NIP-46: the app no longer needs this session, and anything more it asks is refused. It can
+          // only end the session the request came in on: no parameter is read, and the connection was
+          // found by the key that signed the request. "ack" goes out once the session has ended, so an
+          // app is never told so when it has not.
+          await this.connections.logOutConnection(connection.id);
+          // What the session was still waiting for is answered now, as when the operator revokes it.
+          this.approvals.cancelForConnection(connection.id);
+          this.logger.log(
+            `Connection ${connection.id} logged out by ${clientPubkey.slice(0, 12)}...`,
+          );
+          result = 'ack';
+          break;
+        }
+
         default:
           error = `Unknown method: ${request.method}`;
       }
