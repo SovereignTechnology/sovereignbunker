@@ -93,7 +93,7 @@ export class KeyExportService {
     // Said only to someone who has just given the right password, so it is no way to guess it.
     if (request.format === 'ncryptsec' && request.filePassword === request.password) {
       throw new BadRequestException(
-        'Choose another password for the file: whoever gets the file could find out your login password from it',
+        'Choose another password for the backup: whoever gets hold of it could find out your login password from it',
       );
     }
 

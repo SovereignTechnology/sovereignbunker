@@ -336,8 +336,8 @@ shows an **Export** button on each of your own keys.
 - **Every export asks for your password, and for a code from your authenticator if you use 2FA.** Being signed in is
   not enough. After 5 failed tries in 15 minutes, exports are refused for the rest of that time.
 - **Encrypted (`ncryptsec`, [NIP-49](https://nips.nostr.com/49)) is the default.** You choose a password of at least 12
-  characters for the file. It cannot be your login password: the file can be guessed at for as long as someone has a
-  copy, and must not give your login away.
+  characters for the backup. It cannot be your login password: someone who has a copy can go on guessing for as long as
+  they like, and must not find your login that way.
 - **Raw (`nsec`) is a separate choice** with its own confirmation. Whoever sees it has the key for good.
 - **Each export, and each refused try, is in the activity log** as `key_export`. If it cannot be recorded, the key is not
   handed out. The key itself is never logged or stored anywhere.
