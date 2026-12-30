@@ -86,10 +86,14 @@ async function copy() {
         data-testid="exported-key"
         class="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-mono break-all resize-none"
       />
-      <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
+      <p v-if="error" class="text-sm text-destructive" role="alert">
+        {{ error }}
+      </p>
       <div class="flex gap-2">
-        <Button size="sm" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</Button>
-        <Button size="sm" variant="ghost" @click="$emit('close')">Close</Button>
+        <Button size="sm" @click="copy">
+          {{ copied ? 'Copied' : 'Copy' }}
+        </Button>
+        <Button size="sm" variant="ghost" @click="$emit('close')"> Close </Button>
       </div>
     </template>
 
@@ -157,7 +161,9 @@ async function copy() {
         />
       </div>
 
-      <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
+      <p v-if="error" class="text-sm text-destructive" role="alert">
+        {{ error }}
+      </p>
       <div class="flex gap-2">
         <Button
           size="sm"
@@ -169,7 +175,7 @@ async function copy() {
         >
           {{ format === 'nsec' ? 'Show raw key' : 'Export encrypted' }}
         </Button>
-        <Button size="sm" variant="ghost" @click="$emit('close')">Cancel</Button>
+        <Button size="sm" variant="ghost" @click="$emit('close')"> Cancel </Button>
       </div>
     </template>
   </div>

@@ -269,7 +269,7 @@ function setDefault(id: string) {
       <p class="text-sm text-muted-foreground mb-4">
         Enter your nsec (bech32 <code class="text-primary">nsec1...</code> or 64-character hex). The
         key is encrypted at rest<template v-if="!exportStatus.enabled">
-          and never leaves the server</template
+          and never leaves the server </template
         >.
       </p>
       <div class="space-y-3">
