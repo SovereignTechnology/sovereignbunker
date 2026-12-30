@@ -45,7 +45,10 @@ const WRONG_PROOF = 'Password or code is wrong';
 export class KeyExportService {
   private readonly logger = new Logger(KeyExportService.name);
   private readonly tries = new Map<string, { failed: number; all: number; until: number }>();
-  /** The last code each account used here, so that one code is good for one export. */
+  /**
+   * The last code each account used here, so that one code is good for one export. One is enough only
+   * while verifyToken takes the current code alone: with a tolerance for older ones, keep them all.
+   */
   private readonly usedCodes = new Map<string, { code: string; until: number }>();
 
   constructor(
