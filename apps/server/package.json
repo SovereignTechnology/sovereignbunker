@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:integration": "RUN_DB_TESTS=1 vitest run int.spec --no-file-parallelism",
+    "account:recover": "node dist/cli/recover-account.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",

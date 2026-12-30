@@ -250,12 +250,12 @@ With `TRUST_PROXY=true` the server takes the left-most `X-Forwarded-For` entry a
 
 **Rate limits** in production (per client address, per route, per minute; no client is exempt):
 
-| Routes                                                                                                                                                                                          | Limit                     |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| Every API route (the `default` throttler)                                                                                                                                                       | 100                       |
-| Credential checks (the `auth` throttler, on top): register, login, refresh, TOTP verify/setup/enable/disable, passkey login options/verify, passkey register verify and delete, password change | 10                        |
-| Approvals: read one / approve or deny                                                                                                                                                           | 120 / 30 (instead of 100) |
-| Approvals list                                                                                                                                                                                  | not limited               |
+| Routes                                                                                                                                                                                                                     | Limit                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| Every API route (the `default` throttler)                                                                                                                                                                                  | 100                       |
+| Credential checks (the `auth` throttler, on top): register, login, refresh, TOTP verify/setup/enable/disable, recovery code use/renewal, passkey login options/verify, passkey register verify and delete, password change | 10                        |
+| Approvals: read one / approve or deny                                                                                                                                                                                      | 120 / 30 (instead of 100) |
+| Approvals list                                                                                                                                                                                                             | not limited               |
 
 Outside production (`NODE_ENV` unset or anything but `production`), requests from localhost and every request with a bearer token skip the limits, so E2E runs do not hit them. Run a real deployment with `NODE_ENV=production`.
 
@@ -332,6 +332,7 @@ restart refuses them (the client can ask again).
 - Private keys (nsecs) are encrypted at rest using AES-256-GCM
 - Passwords hashed with Argon2
 - 2FA via TOTP and WebAuthn/Passkeys
+- **Account recovery**: ten one-time recovery codes with TOTP, and a command on the server for a lost password; see [docs/ACCOUNT-RECOVERY.md](docs/ACCOUNT-RECOVERY.md)
 - JWT with short-lived access tokens and refresh token rotation
 - **Session management**: list active sessions (with IP and user-agent), revoke a session, or log out all other sessions
 - HTTP-only secure cookies option
