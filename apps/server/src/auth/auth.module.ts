@@ -48,6 +48,6 @@ import { EncryptionService } from '../common/crypto/encryption.service.js';
     EncryptionService,
   ],
   controllers: [AuthController],
-  exports: [AuthService, JwtModule],
+  exports: [AuthService, JwtModule, TotpService],
 })
 export class AuthModule {}

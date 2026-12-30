@@ -40,6 +40,8 @@ into `main` are done locally, never with GitHub's or GitLab's merge button.
   names the app and the kind of request, never the content, and cannot answer it. While it is on, an open
   tab renews its own session, so that alerts do not stop when the access token runs out. There is no push
   service and no server change.
+- **Key export** (ours; not yet offered upstream). Off unless `ALLOW_KEY_EXPORT=true`. The owner can take a key out,
+  encrypted (NIP-49) or raw, with the password and the 2FA code every time. See the README.
 - **Carried fixes** that we also offered upstream, listed newest first:
   - `connect` replies `ack` unless the request presents the connection's own secret. This is upstream
     PR #26; rust-nostr clients such as ngit 3.x need it to sign at all.

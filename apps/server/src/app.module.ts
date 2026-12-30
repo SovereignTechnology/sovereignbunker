@@ -10,6 +10,7 @@ import { ConnectionsModule } from './connections/connections.module.js';
 import { BunkerModule } from './bunker/bunker.module.js';
 import { LoggingModule } from './logging/logging.module.js';
 import { EventsModule } from './events/events.module.js';
+import { KeyExportModule } from './key-export/key-export.module.js';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { EventsModule } from './events/events.module.js';
     BunkerModule,
     LoggingModule,
     EventsModule,
+    KeyExportModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: E2eThrottlerGuard }],
 })

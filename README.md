@@ -250,12 +250,12 @@ With `TRUST_PROXY=true` the server takes the left-most `X-Forwarded-For` entry a
 
 **Rate limits** in production (per client address, per route, per minute; no client is exempt):
 
-| Routes                                                                                                                                                                                          | Limit                     |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| Every API route (the `default` throttler)                                                                                                                                                       | 100                       |
-| Credential checks (the `auth` throttler, on top): register, login, refresh, TOTP verify/setup/enable/disable, passkey login options/verify, passkey register verify and delete, password change | 10                        |
-| Approvals: read one / approve or deny                                                                                                                                                           | 120 / 30 (instead of 100) |
-| Approvals list                                                                                                                                                                                  | not limited               |
+| Routes                                                                                                                                                                                                      | Limit                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| Every API route (the `default` throttler)                                                                                                                                                                   | 100                       |
+| Credential checks (the `auth` throttler, on top): register, login, refresh, TOTP verify/setup/enable/disable, passkey login options/verify, passkey register verify and delete, password change, key export | 10                        |
+| Approvals: read one / approve or deny                                                                                                                                                                       | 120 / 30 (instead of 100) |
+| Approvals list                                                                                                                                                                                              | not limited               |
 
 Outside production (`NODE_ENV` unset or anything but `production`), requests from localhost and every request with a bearer token skip the limits, so E2E runs do not hit them. Run a real deployment with `NODE_ENV=production`.
 
@@ -327,9 +327,29 @@ restart refuses them (the client can ask again).
 | `PUBLIC_BASE_URL`     | unset    | The origin you open the web UI at, e.g. `https://bunker.example.com`. Set it for ask mode: without it there is no link to send the client, so a request it has no permission for is refused at once and ask mode cannot be turned on. `https` (plain `http` only for `localhost`, `127.0.0.1` or `[::1]`), no credentials, query or fragment. |
 | `ASK_APPROVAL_TTL_MS` | `100000` | How long a request waits for your answer, 5000 to 200000. Keep it below the client's own wait (BIES waits about 240 s).                                                                                                                                                                                                                       |
 
+## Key export
+
+By default a key that is stored here cannot be taken out again, by anyone. If you need a backup of a key you have
+nowhere else, start the server with `ALLOW_KEY_EXPORT=true` (only that exact word turns it on). The Nsec Keys page then
+shows an **Export** button on each of your own keys.
+
+- **Every export asks for your password, and for a code from your authenticator if you use 2FA.** Being signed in is
+  not enough. After 5 failed tries in 15 minutes, exports are refused for the rest of that time.
+- **Encrypted (`ncryptsec`, [NIP-49](https://nips.nostr.com/49)) is the default.** You choose a password of at least 12
+  characters for the file. It cannot be your login password: the file can be guessed at for as long as someone has a
+  copy, and must not give your login away.
+- **Raw (`nsec`) is a separate choice** with its own confirmation. Whoever sees it has the key for good.
+- **Each export, and each refused try, is in the activity log** as `key_export`. If it cannot be recorded, the key is not
+  handed out. The key itself is never logged or stored anywhere.
+
+What you give up while it is on: normally someone who steals your session can use a key only until you end that session.
+With export on, someone who also knows your password (and has your code) can take the key, and a Nostr key cannot be
+replaced. So use 2FA, make the backup, and turn the setting off again. The server says at startup when it is on.
+
 ## Security
 
 - Private keys (nsecs) are encrypted at rest using AES-256-GCM
+- Keys cannot be exported unless you turn that on (see [Key export](#key-export))
 - Passwords hashed with Argon2
 - 2FA via TOTP and WebAuthn/Passkeys
 - JWT with short-lived access tokens and refresh token rotation

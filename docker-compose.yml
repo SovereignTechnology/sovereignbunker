@@ -70,6 +70,8 @@ services:
       # Public sign-ups disabled by default in production; the very first account can still be
       # created (first-run bootstrap). Set ALLOW_REGISTRATION=true to allow open registration.
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      # true lets an account export its own keys (README, "Key export"). Empty = false.
+      ALLOW_KEY_EXPORT: ${ALLOW_KEY_EXPORT:-}
       # true only when the app is reachable solely through a trusted reverse proxy (README). Empty = false.
       TRUST_PROXY: ${TRUST_PROXY:-}
       # true to allow relays on private/LAN/tailnet addresses (SSRF guard opt-out). Empty = false.

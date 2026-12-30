@@ -9,6 +9,30 @@ describe('serverEnvSchema', () => {
     ENCRYPTION_KEY: 'b'.repeat(32),
   };
 
+  describe('ALLOW_KEY_EXPORT', () => {
+    const parse = (value?: string) =>
+      serverEnvSchema.parse({
+        ...baseEnv,
+        ...(value !== undefined && { ALLOW_KEY_EXPORT: value }),
+      }).ALLOW_KEY_EXPORT;
+
+    it('is off unless it says exactly "true"', () => {
+      expect(parse()).toBe(false);
+      for (const v of ['', 'false', '0', '1', 'yes', 'on', 'TRUE', ' true', 'ture']) {
+        expect(parse(v)).toBe(false);
+      }
+      expect(parse('true')).toBe(true);
+    });
+
+    it('says so at startup while it is on', () => {
+      const env = { PUBLIC_BASE_URL: undefined, TRUST_PROXY: false };
+      expect(deploymentWarnings({ ...env, ALLOW_KEY_EXPORT: true })).toEqual([
+        expect.stringContaining('ALLOW_KEY_EXPORT is on'),
+      ]);
+      expect(deploymentWarnings({ ...env, ALLOW_KEY_EXPORT: false })).toEqual([]);
+    });
+  });
+
   describe('ALLOW_REGISTRATION', () => {
     it('defaults to true when omitted', () => {
       const result = serverEnvSchema.safeParse(baseEnv);
