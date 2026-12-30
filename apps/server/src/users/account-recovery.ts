@@ -1,5 +1,5 @@
 import * as argon2 from 'argon2';
-import type { PrismaClient } from '@/generated/prisma/client.js';
+import type { Prisma, PrismaClient } from '@/generated/prisma/client.js';
 import { accountLogEntry } from './account-log.js';
 
 export interface RecoverAccountOptions {
@@ -18,7 +18,7 @@ export interface RecoveredAccount {
   passkeys: number;
 }
 
-/** Longer than a login or a token renewal takes, both of which may be under way during a recovery. */
+/** Longer than any request takes that checks a password and then writes, such as a login. */
 const IN_FLIGHT_MS = 2_000;
 
 /**
@@ -34,39 +34,40 @@ export async function recoverAccount(
     throw new Error('Nothing to do: set a new password, turn TOTP off, or both');
   }
   const passwordHash = newPassword === undefined ? undefined : await argon2.hash(newPassword);
+  const found = await prisma.user.findUnique({ where: { username }, select: { id: true } });
+  if (!found) throw new Error(`There is no user named "${username}"`);
+  const userId = found.id;
 
-  const { userId, result } = await prisma.$transaction(async (tx) => {
-    const found = await tx.user.findUnique({ where: { username }, select: { id: true } });
-    if (!found) throw new Error(`There is no user named "${username}"`);
+  const apply = async (tx: Prisma.TransactionClient): Promise<RecoveredAccount> => {
     const user = await tx.user.update({
-      where: { id: found.id },
+      where: { id: userId },
       data: {
         ...(passwordHash !== undefined && { passwordHash }),
         ...(disableTotp && { totpSecret: null, totpEnabled: false }),
       },
-      select: { id: true, totpEnabled: true },
+      select: { totpEnabled: true },
     });
-    if (disableTotp) await tx.recoveryCode.deleteMany({ where: { userId: user.id } });
-    await tx.session.deleteMany({ where: { userId: user.id } });
+    if (disableTotp) await tx.recoveryCode.deleteMany({ where: { userId } });
+    await tx.session.deleteMany({ where: { userId } });
+    return {
+      passwordChanged: passwordHash !== undefined,
+      totpEnabled: user.totpEnabled,
+      passkeys: await tx.passkey.count({ where: { userId } }),
+    };
+  };
+
+  await prisma.$transaction(async (tx) => {
+    await apply(tx);
     await tx.signingLog.create({
-      data: accountLogEntry(user.id, 'account_recovery', {
+      data: accountLogEntry(userId, 'account_recovery', {
         passwordChanged: passwordHash !== undefined,
         totpDisabled: disableTotp,
       }),
     });
-    return {
-      userId: user.id,
-      result: {
-        passwordChanged: passwordHash !== undefined,
-        totpEnabled: user.totpEnabled,
-        passkeys: await tx.passkey.count({ where: { userId: user.id } }),
-      },
-    };
   });
-
-  // A login that had already checked the old password, or a renewal that had already spent its token,
-  // writes its session only after the delete above. The owner cannot have signed in again yet.
+  // A request that had already checked the old password (a login, a password change, turning TOTP on)
+  // may write only now. Everything is done once more, so that it does not outlast the recovery; the
+  // owner cannot have signed in again yet.
   await new Promise((resolve) => setTimeout(resolve, inFlightMs));
-  await prisma.session.deleteMany({ where: { userId } });
-  return result;
+  return prisma.$transaction(apply);
 }

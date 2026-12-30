@@ -32,18 +32,29 @@ async function handleVerify() {
   error.value = '';
   loading.value = true;
   try {
-    const res = await api.post<{ accessToken: string }>(
-      useRecovery.value ? '/auth/totp/recovery' : '/auth/totp/verify',
-      { code: code.value },
-    );
-    auth.setTokens(res.accessToken);
+    // Once a code was accepted, trying again after a failed profile request must not use up another.
+    if (!auth.isAuthenticated) {
+      const res = await api.post<{ accessToken: string }>(
+        useRecovery.value ? '/auth/totp/recovery' : '/auth/totp/verify',
+        { code: code.value },
+      );
+      auth.setTokens(res.accessToken);
+    }
     const profile = await api.get<any>('/users/me');
     auth.setUser(profile);
-    await settings.load(res.accessToken);
+    await settings.load(auth.accessToken!);
     // The authenticator is probably gone: the security page is where to set up a new one.
     router.push(cameFrom ?? (useRecovery.value ? '/settings/security' : '/dashboard'));
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Invalid code';
+    const message = err instanceof Error ? err.message : 'Invalid code';
+    if (auth.isAuthenticated) {
+      error.value = 'Your code was accepted, but the page could not be loaded. Press Verify again.';
+    } else if (message === 'Unauthorized') {
+      // The password step holds for five minutes, less than it can take to find a list on paper.
+      error.value = 'Your sign-in timed out. Sign in again; your code was not used.';
+    } else {
+      error.value = message;
+    }
   } finally {
     loading.value = false;
   }
@@ -100,6 +111,12 @@ async function handleVerify() {
       >
         {{ useRecovery ? 'Use your authenticator app' : 'Lost your authenticator?' }}
       </button>
+      <router-link
+        :to="{ path: '/login', query: cameFrom ? { redirect: cameFrom } : {} }"
+        class="mt-2 block text-center text-sm text-muted-foreground underline"
+      >
+        Back to sign in
+      </router-link>
     </Card>
   </div>
 </template>

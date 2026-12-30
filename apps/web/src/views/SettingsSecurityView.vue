@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { ref, onMounted, onUnmounted } from 'vue';
+import { onBeforeRouteLeave, useRouter } from 'vue-router';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
@@ -28,8 +28,6 @@ const totpLoading = ref(false);
 const totpPassword = ref('');
 /** Codes the server just made: on the page until the user says they are saved, then gone. */
 const recoveryCodes = ref<string[]>([]);
-/** Turning TOTP on ended this session, so saving the codes is followed by a new sign-in. */
-const signInAfterSaving = ref(false);
 /** How many unused codes the account has; null while unknown. */
 const recoveryCodesLeft = ref<number | null>(null);
 
@@ -110,13 +108,24 @@ async function newRecoveryCodes() {
 
 async function recoveryCodesSaved() {
   recoveryCodes.value = [];
-  if (signInAfterSaving.value) {
-    await auth.logout();
+  if (!auth.isAuthenticated) {
     router.push({ path: '/login', query: { totpEnabled: '1' } });
     return;
   }
   await loadRecoveryCodesLeft();
 }
+
+// The server cannot show the codes a second time.
+onBeforeRouteLeave(
+  () =>
+    recoveryCodes.value.length === 0 ||
+    window.confirm('Your recovery codes are not shown again. Leave without saving them?'),
+);
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (recoveryCodes.value.length > 0) event.preventDefault();
+}
+window.addEventListener('beforeunload', warnBeforeUnload);
+onUnmounted(() => window.removeEventListener('beforeunload', warnBeforeUnload));
 
 // TOTP
 async function initTotpSetup() {
@@ -148,16 +157,15 @@ async function confirmTotp() {
       totpSetup.value = null;
       totpCode.value = '';
       totpPassword.value = '';
-      signInAfterSaving.value = res.requireReauth === true;
-      if (res.recoveryCodes?.length) {
-        recoveryCodes.value = res.recoveryCodes;
-        return;
-      }
-      if (signInAfterSaving.value) {
-        await recoveryCodesSaved();
-        return;
-      }
       totpEnabled.value = true;
+      recoveryCodes.value = res.recoveryCodes ?? [];
+      if (res.requireReauth) {
+        // The server has ended this session. Signing out here too keeps the background renewal from
+        // finding that out and leaving the page while the codes are on it.
+        await auth.logout();
+        if (recoveryCodes.value.length === 0) await recoveryCodesSaved();
+        return;
+      }
       totpSuccess.value = 'Two-factor authentication has been enabled.';
       if (auth.user) auth.setUser({ ...auth.user, totpEnabled: true });
     } else {

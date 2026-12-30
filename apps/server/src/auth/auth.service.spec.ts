@@ -20,6 +20,9 @@ type SessionRow = {
 const TEST_JWT_SECRET = 'test-jwt-secret-at-least-32-characters-long';
 const hashRefreshToken = (token: string) =>
   createHmac('sha256', TEST_JWT_SECRET).update(`refresh-token:${token}`).digest('hex');
+/** The claim that ties the second step to the password that was checked in the first. */
+const passwordStep = (passwordHash: string) =>
+  createHmac('sha256', TEST_JWT_SECRET).update(`password-step:${passwordHash}`).digest('base64url');
 
 const mockUser = {
   id: 'user-1',
@@ -170,7 +173,9 @@ describe('AuthService', () => {
         totpEnabled: false,
         totpSecret: null,
       });
-      await expect(authService.verifyTotp('user-1', '123456')).rejects.toThrow(ForbiddenException);
+      await expect(
+        authService.verifyTotp('user-1', passwordStep('hash'), '123456'),
+      ).rejects.toThrow(ForbiddenException);
     });
 
     it('should throw when code invalid', async () => {
@@ -180,9 +185,9 @@ describe('AuthService', () => {
         totpSecret: 'encrypted',
       });
       vi.mocked(totpService.verifyToken!).mockReturnValue(false);
-      await expect(authService.verifyTotp('user-1', '000000')).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(
+        authService.verifyTotp('user-1', passwordStep('hash'), '000000'),
+      ).rejects.toThrow(UnauthorizedException);
     });
 
     it('should return tokens when code valid', async () => {
@@ -191,9 +196,41 @@ describe('AuthService', () => {
         totpEnabled: true,
         totpSecret: 'encrypted',
       });
-      const result = await authService.verifyTotp('user-1', '123456');
+      const result = await authService.verifyTotp('user-1', passwordStep('hash'), '123456');
       expect(result.requiresTotp).toBe(false);
       expect(result.accessToken).toBe('access-token');
+    });
+  });
+
+  describe('the second step belongs to the password that was checked', () => {
+    const withTotp = { ...mockUser, totpEnabled: true, totpSecret: 'encrypted' };
+
+    it('login puts the claim into the partial token, and full tokens never carry it', async () => {
+      vi.mocked(usersService.findByUsername!).mockResolvedValue(withTotp);
+      await authService.login('testuser', 'password');
+      expect(jwtService.signAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({ totpVerified: false, passwordStep: passwordStep('hash') }),
+        { expiresIn: '5m' },
+      );
+      vi.mocked(usersService.findById!).mockResolvedValue(withTotp);
+      await authService.verifyTotp('user-1', passwordStep('hash'), '123456');
+      expect(vi.mocked(jwtService.signAsync!).mock.lastCall![0]).not.toHaveProperty('passwordStep');
+    });
+
+    it.each([
+      ['a token without the claim', undefined],
+      ['a token from before the password changed', passwordStep('old-hash')],
+    ])('refuses %s, and uses up no code', async (_name, step) => {
+      vi.mocked(usersService.findById!).mockResolvedValue(withTotp);
+      await expect(authService.verifyTotp('user-1', step, '123456')).rejects.toThrow(
+        UnauthorizedException,
+      );
+      await expect(authService.verifyRecoveryCode('user-1', step, 'code')).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(totpService.verifyToken).not.toHaveBeenCalled();
+      expect(recoveryCodes.use).not.toHaveBeenCalled();
+      expect(prisma.session!.create).not.toHaveBeenCalled();
     });
   });
 
@@ -201,18 +238,18 @@ describe('AuthService', () => {
     const withTotp = { ...mockUser, totpEnabled: true, totpSecret: 'encrypted' };
 
     it('refuses an account without TOTP, before looking at the code', async () => {
-      await expect(authService.verifyRecoveryCode('user-1', 'any')).rejects.toThrow(
-        ForbiddenException,
-      );
+      await expect(
+        authService.verifyRecoveryCode('user-1', passwordStep('hash'), 'any'),
+      ).rejects.toThrow(ForbiddenException);
       expect(recoveryCodes.use).not.toHaveBeenCalled();
     });
 
     it('refuses a code that is not valid and starts no session', async () => {
       vi.mocked(usersService.findById!).mockResolvedValue(withTotp);
       recoveryCodes.use.mockResolvedValue(null);
-      await expect(authService.verifyRecoveryCode('user-1', 'wrong')).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(
+        authService.verifyRecoveryCode('user-1', passwordStep('hash'), 'wrong'),
+      ).rejects.toThrow(UnauthorizedException);
       expect(prisma.session!.create).not.toHaveBeenCalled();
     });
 
@@ -220,7 +257,12 @@ describe('AuthService', () => {
       vi.mocked(usersService.findById!).mockResolvedValue(withTotp);
       recoveryCodes.use.mockResolvedValue(0);
       const context = { ipAddress: '192.0.2.1', userAgent: 'vitest' };
-      const result = await authService.verifyRecoveryCode('user-1', 'code', context);
+      const result = await authService.verifyRecoveryCode(
+        'user-1',
+        passwordStep('hash'),
+        'code',
+        context,
+      );
       expect(recoveryCodes.use).toHaveBeenCalledWith('user-1', 'code', context);
       expect(result).toMatchObject({
         accessToken: 'access-token',

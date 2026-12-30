@@ -243,7 +243,7 @@ describe('AuthController', () => {
 
   describe('recovery codes', () => {
     const req = {
-      user: { sub: 'user-1' },
+      user: { sub: 'user-1', passwordStep: 'step' },
       headers: { 'user-agent': 'vitest' },
       ip: '192.0.2.1',
     } as unknown as FastifyRequest & { user: { sub: string } };
@@ -272,6 +272,7 @@ describe('AuthController', () => {
       const result = await controller.verifyRecoveryCode(req, reply, { code: 'abc' });
       expect(service.verifyRecoveryCode).toHaveBeenCalledWith(
         'user-1',
+        'step',
         'abc',
         expect.objectContaining({ userAgent: 'vitest' }),
       );

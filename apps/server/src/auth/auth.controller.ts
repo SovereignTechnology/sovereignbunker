@@ -200,12 +200,13 @@ export class AuthController {
   @AuthThrottle()
   @HttpCode(HttpStatus.OK)
   async verifyTotp(
-    @Req() req: FastifyRequest & { user: { sub: string } },
+    @Req() req: FastifyRequest & { user: { sub: string; passwordStep?: string } },
     @Res({ passthrough: true }) reply: FastifyReply,
     @Body() body: { code: string },
   ) {
     const result = await this.authService.verifyTotp(
       req.user.sub,
+      req.user.passwordStep,
       body.code,
       sessionContextFromRequest(req),
     );
@@ -218,7 +219,7 @@ export class AuthController {
   @AuthThrottle()
   @HttpCode(HttpStatus.OK)
   async verifyRecoveryCode(
-    @Req() req: FastifyRequest & { user: { sub: string } },
+    @Req() req: FastifyRequest & { user: { sub: string; passwordStep?: string } },
     @Res({ passthrough: true }) reply: FastifyReply,
     @Body() body: unknown,
   ) {
@@ -228,6 +229,7 @@ export class AuthController {
     }
     const result = await this.authService.verifyRecoveryCode(
       req.user.sub,
+      req.user.passwordStep,
       parsed.data.code,
       sessionContextFromRequest(req),
     );

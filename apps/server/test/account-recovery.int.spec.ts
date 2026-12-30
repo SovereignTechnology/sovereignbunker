@@ -204,15 +204,27 @@ describe.skipIf(!RUN)('account recovery (DB integration)', () => {
       await expect(state(bob.user.id)).resolves.toEqual(before);
     });
 
-    it('also ends a session that a login already under way writes a moment later', async () => {
+    it('also undoes what a request already under way writes a moment later', async () => {
       const { user } = await seed('alice');
-      const done = recoverAccount(prisma, { username: 'alice', newPassword: 'new-password' }, 500);
+      const done = recoverAccount(
+        prisma,
+        { username: 'alice', newPassword: 'new-password', disableTotp: true },
+        500,
+      );
       await expect
         .poll(async () => (await state(user.id)).sessions, { interval: 20, timeout: 5_000 })
         .toBe(0);
+      // A login, a password change and turning TOTP on, each past its check of the old password.
       await seedSession(user.id);
-      await done;
-      expect((await state(user.id)).sessions).toBe(0);
+      await prisma.user.update({ where: { id: user.id }, data: { passwordHash: 'late' } });
+      await users.enableTotp(user.id, 'late', generateRecoveryCodes(user.id).hashes);
+      await expect(done).resolves.toMatchObject({ totpEnabled: false });
+
+      const after = await state(user.id);
+      expect(after).toMatchObject({ sessions: 0, codes: 0 });
+      expect(after.user).toMatchObject({ totpEnabled: false, totpSecret: null });
+      await expect(argon2.verify(after.user.passwordHash, 'new-password')).resolves.toBe(true);
+      expect(after.logs).toHaveLength(1);
     });
 
     it('refuses an unknown user, another spelling of the name, and a call that would do nothing', async () => {

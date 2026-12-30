@@ -74,7 +74,8 @@ function parseOptions() {
       },
     }).values;
   } catch (err) {
-    throw new UsageError(`${(err as Error).message}\n\n${USAGE}`, { cause: err });
+    // The parser's own message repeats the argument, which could be a password put there by mistake.
+    throw new UsageError(`Unknown or incomplete argument\n\n${USAGE}`, { cause: err });
   }
 }
 
@@ -91,8 +92,9 @@ async function main(): Promise<void> {
     throw new UsageError('--password-stdin needs --reset-password');
   }
 
-  // As in main.ts: the repository's .env in development; a container has its environment already.
-  config({ path: [path.resolve('.env'), path.resolve('../../.env')], quiet: true });
+  // The same files in the same order as main.ts, so that both use the same database. A container has
+  // its environment already.
+  config({ path: [path.resolve('../../.env'), path.resolve('.env')], quiet: true });
   if (!process.env['DATABASE_URL']) {
     throw new UsageError('DATABASE_URL is not set; in the container, use ./recover-account.sh');
   }

@@ -54,7 +54,8 @@ What it does:
 
 - **Ends every session of the account.** A page that is already open can go on for as long as its access
   token lasts (`JWT_EXPIRES_IN`, 15 minutes by default). If someone else may be in the account, restart the
-  server with a new `JWT_SECRET` to end that at once; it signs everyone out.
+  server with a new `JWT_SECRET` to end that at once. To sign everyone out of every account, change
+  `JWT_REFRESH_SECRET` as well.
 - **Turning TOTP off also deletes the recovery codes.** Set TOTP up again after signing in.
 - **Leaves passkeys alone** and says how many there are. A passkey signs in without a password or a TOTP
   code: if one may be in the wrong hands, sign in and delete it under _Settings → Security_.
