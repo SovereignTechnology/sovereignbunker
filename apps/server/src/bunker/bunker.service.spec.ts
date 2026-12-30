@@ -1167,15 +1167,15 @@ describe('BunkerService', () => {
       return { to, tags: event.tags, reply: JSON.parse(nip44.v2.decrypt(event.content, ck)) };
     }
 
-    it('replies with an error to an unknown method such as logout', async () => {
+    it('replies with an error to an unknown method', async () => {
       const { svc, publish } = await makeService();
-      await deliver(svc, { id: 'req-1', method: 'logout', params: [] });
+      await deliver(svc, { id: 'req-1', method: 'create_account', params: [] });
 
       expect(publish).toHaveBeenCalledTimes(1);
       const { to, tags, reply } = readReply(publish);
       expect(to).toEqual(relays);
       expect(tags).toEqual([['p', clientPk]]);
-      expect(reply).toEqual({ id: 'req-1', error: 'unsupported method: logout' });
+      expect(reply).toEqual({ id: 'req-1', error: 'unsupported method: create_account' });
 
       await svc.onModuleDestroy();
     });

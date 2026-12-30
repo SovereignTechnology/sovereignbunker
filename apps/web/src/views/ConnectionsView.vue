@@ -29,12 +29,15 @@ const { formatDateTime } = useFormatting();
 
 const grantedCount = (c: Connection) => c.permissions.filter((p) => p.allowed).length;
 const pendingCount = (c: Connection) => c.permissions.filter((p) => !p.allowed).length;
+const loggedOut = (c: Connection) => c.status === 'REVOKED' && !!c.loggedOutAt;
 
 interface Connection {
   id: string;
   name: string;
   logoUrl?: string;
   status: string;
+  /** Set when the app itself ended the session (NIP-46 logout); the status is REVOKED then. */
+  loggedOutAt?: string | null;
   clientPubkey: string;
   relays: string[];
   loggingEnabled: boolean;
@@ -651,7 +654,10 @@ function statusVariant(status: string) {
               <h3 class="font-semibold truncate">
                 {{ conn.name }}
               </h3>
-              <Badge :variant="statusVariant(conn.status)">
+              <Badge v-if="loggedOut(conn)" variant="secondary" data-testid="logged-out">
+                LOGGED OUT
+              </Badge>
+              <Badge v-else :variant="statusVariant(conn.status)">
                 {{ conn.status }}
               </Badge>
             </div>
@@ -674,6 +680,9 @@ function statusVariant(status: string) {
               </span>
               <span v-if="conn.approvalMode === 'ASK'" title="Asks you instead of refusing">
                 asks you
+              </span>
+              <span v-if="loggedOut(conn)">
+                Logged out by the app {{ formatDateTime(conn.loggedOutAt!) }}
               </span>
               <span>{{ conn._count.logs }} logs</span>
               <span v-if="conn.lastActivity"> Last: {{ formatDateTime(conn.lastActivity) }} </span>

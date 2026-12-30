@@ -53,8 +53,8 @@ const connection = (permissions: Row[]) => ({
   permissions,
 });
 
-async function mountView(permissions: Row[]) {
-  const current = connection(permissions);
+async function mountView(permissions: Row[], extra: Record<string, unknown> = {}) {
+  const current = { ...connection(permissions), ...extra };
   apiGet.mockImplementation(async (path: string) =>
     path.includes('/logs') ? { data: [] } : current,
   );
@@ -321,5 +321,33 @@ describe('ConnectionDetailView: the first read and reloads', () => {
     await flushPromises();
     expect(approveButtons(w)).toHaveLength(1);
     w.unmount();
+  });
+});
+
+describe('ConnectionDetailView: a connection the app ended', () => {
+  beforeEach(() => {
+    for (const fn of [apiGet, apiPatch]) fn.mockReset();
+    apiPatch.mockResolvedValue({});
+  });
+
+  it('says so, and what to do to use the app again', async () => {
+    const w = await mountView([], { status: 'REVOKED', loggedOutAt: '2026-12-30T10:00:00Z' });
+    expect(w.text()).toContain('LOGGED OUT');
+    expect(w.get('[data-testid="logged-out"]').text()).toContain('connect it with a new link');
+  });
+
+  it('a revoke by the operator reads as before', async () => {
+    const w = await mountView([], { status: 'REVOKED', loggedOutAt: null });
+    expect(w.text()).toContain('REVOKED');
+    expect(w.find('[data-testid="logged-out"]').exists()).toBe(false);
+  });
+
+  it('is an ordinary connection again once the operator reactivates it', async () => {
+    const w = await mountView([], { status: 'REVOKED', loggedOutAt: '2026-12-30T10:00:00Z' });
+    await button(w, 'Reactivate Connection').trigger('click');
+    await flushPromises();
+    expect(apiPatch).toHaveBeenCalledWith('/connections/conn-1/status', { status: 'ACTIVE' });
+    expect(w.text()).toContain('ACTIVE');
+    expect(w.find('[data-testid="logged-out"]').exists()).toBe(false);
   });
 });

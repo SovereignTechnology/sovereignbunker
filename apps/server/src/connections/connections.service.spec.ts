@@ -31,6 +31,7 @@ describe('ConnectionsService', () => {
           .mockResolvedValue({ id: 'conn-1', status: 'PENDING', permissions: [] }),
         findFirst: vi.fn().mockResolvedValue(null),
         update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         delete: vi.fn().mockResolvedValue(undefined),
         count: vi.fn().mockResolvedValue(0),
       },
@@ -90,7 +91,88 @@ describe('ConnectionsService', () => {
     });
   });
 
+  describe('logOutConnection', () => {
+    it('ends an open connection and says that the app did it', async () => {
+      await service.logOutConnection('conn-1');
+      expect(prisma.bunkerConnection!.updateMany).toHaveBeenCalledWith({
+        // Not one that is revoked already: that word was the operator's.
+        where: { id: 'conn-1', status: { in: ['ACTIVE', 'PENDING'] } },
+        data: { status: 'REVOKED', loggedOutAt: expect.any(Date) },
+      });
+    });
+  });
+
+  describe('updateConnectionStatus', () => {
+    it.each(['ACTIVE', 'REVOKED'] as const)('%s is not the word of the app', async (status) => {
+      await service.updateConnectionStatus('conn-1', status);
+      expect(prisma.bunkerConnection!.update).toHaveBeenCalledWith({
+        where: { id: 'conn-1' },
+        data: { status, loggedOutAt: null },
+      });
+    });
+  });
+
   describe('createConnection', () => {
+    describe('for an app that logged out and kept its key', () => {
+      beforeEach(() => {
+        vi.mocked(prisma.nsecKey!.findFirst!).mockResolvedValue({
+          id: 'key-1',
+          userId: 'user-1',
+        } as never);
+      });
+
+      it('takes over the row it left, with nothing of the old session', async () => {
+        vi.mocked(prisma.bunkerConnection!.findFirst!).mockResolvedValue({ id: 'old-1' } as never);
+        await service.createConnection(
+          'user-1',
+          'key-1',
+          'client-pub',
+          { name: 'App', secret: 's3cret' },
+          [{ method: 'sign_event', kind: 1 }],
+        );
+
+        const loggedOut = {
+          nsecKeyId: 'key-1',
+          clientPubkey: 'client-pub',
+          status: 'REVOKED',
+          loggedOutAt: { not: null },
+        };
+        expect(prisma.bunkerConnection!.findFirst).toHaveBeenCalledWith({
+          where: loggedOut,
+          select: { id: true },
+        });
+        expect(prisma.bunkerConnection!.updateMany).toHaveBeenCalledWith({
+          where: { ...loggedOut, id: 'old-1' },
+          data: {
+            name: 'App',
+            logoUrl: null,
+            relays: [],
+            secret: 'hmac:s3cret',
+            remotePubkey: null,
+            approvalMode: 'DENY',
+            status: 'PENDING',
+            loggedOutAt: null,
+          },
+        });
+        expect(prisma.connectionPermission!.deleteMany).toHaveBeenCalledWith({
+          where: { connectionId: 'old-1' },
+        });
+        expect(prisma.connectionPermission!.createMany).toHaveBeenCalledWith({
+          data: [{ connectionId: 'old-1', method: 'sign_event', kind: 1, allowed: true }],
+        });
+        expect(prisma.bunkerConnection!.create).not.toHaveBeenCalled();
+      });
+
+      it('leaves the row alone when another pairing was faster', async () => {
+        vi.mocked(prisma.bunkerConnection!.findFirst!).mockResolvedValue({ id: 'old-1' } as never);
+        vi.mocked(prisma.bunkerConnection!.updateMany!).mockResolvedValue({ count: 0 } as never);
+        await service.createConnection('user-1', 'key-1', 'client-pub', { name: 'App' }, []);
+        expect(prisma.connectionPermission!.deleteMany).not.toHaveBeenCalled();
+        // The unique index then refuses the second row.
+        expect(prisma.bunkerConnection!.create).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('should create connection, seed default permissions and publish activity', async () => {
       vi.mocked(prisma.nsecKey!.findFirst!).mockResolvedValue({
         id: 'key-1',

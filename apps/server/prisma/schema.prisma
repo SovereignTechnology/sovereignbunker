@@ -101,6 +101,8 @@ model BunkerConnection {
   // with an error at once (the long-standing behaviour); ASK holds the request for the operator.
   approvalMode    ApprovalMode     @default(DENY) @map("approval_mode")
   lastActivity    DateTime?        @map("last_activity")
+  /// Set when the app ended the session itself (NIP-46 `logout`); the status is REVOKED then.
+  loggedOutAt     DateTime?        @map("logged_out_at")
   createdAt       DateTime         @default(now()) @map("created_at")
   updatedAt       DateTime         @updatedAt @map("updated_at")
 

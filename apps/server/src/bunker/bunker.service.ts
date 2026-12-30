@@ -656,7 +656,7 @@ export class BunkerService implements OnModuleInit, OnModuleDestroy {
     const parsed = Nip46RequestSchema.safeParse(raw);
     if (!parsed.success) {
       // NIP-46: requests with unknown or unsupported methods MUST be replied with an error.
-      // Without a reply the client waits for its own timeout (e.g. nostr-tools' `logout`).
+      // Without a reply the client waits for its own timeout (nostr-tools' `logout` did, while this signer did not know it).
       const envelope = Nip46RequestEnvelopeSchema.safeParse(raw);
       if (envelope.success && !Nip46Method.safeParse(envelope.data.method).success) {
         const method = envelope.data.method.replace(/[^A-Za-z0-9_]/g, '?');

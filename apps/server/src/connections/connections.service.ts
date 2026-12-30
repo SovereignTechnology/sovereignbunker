@@ -8,7 +8,10 @@ import { APPROVAL_CONSTANTS } from '@bunker46/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
 import { EventsService } from '../events/events.service.js';
-import type { ConnectionStatus as PrismaConnectionStatus } from '@/generated/prisma/client.js';
+import type {
+  ConnectionStatus as PrismaConnectionStatus,
+  Prisma,
+} from '@/generated/prisma/client.js';
 import { BadRequestException } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
 import { getPublicKey } from 'nostr-tools/pure';
@@ -106,21 +109,32 @@ export class ConnectionsService {
     // One transaction: a seed the database refuses must not leave a connection with no permissions
     // behind (an orphan the operator would have to find and delete).
     const conn = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.bunkerConnection.create({
-        data: {
-          userId,
-          nsecKeyId,
-          clientPubkey,
-          name: data.name ?? 'Unnamed Connection',
-          logoUrl: data.logoUrl,
-          relays: data.relays ?? [],
-          // Store only an HMAC of the pairing secret; the cleartext never touches the database.
-          secret: data.secret ? this.encryption.hmacSecret(data.secret) : data.secret,
-          remotePubkey: data.remotePubkey,
-          approvalMode: data.approvalMode ?? 'DENY',
-          status: 'PENDING',
-        },
-      });
+      const fields = {
+        name: data.name ?? 'Unnamed Connection',
+        relays: data.relays ?? [],
+        approvalMode: data.approvalMode ?? 'DENY',
+        status: 'PENDING' as const,
+      };
+      // Store only an HMAC of the pairing secret; the cleartext never touches the database.
+      const secret = data.secret ? this.encryption.hmacSecret(data.secret) : data.secret;
+      const created =
+        (await this.reopenLoggedOut(tx, nsecKeyId, clientPubkey, {
+          ...fields,
+          logoUrl: data.logoUrl ?? null,
+          secret: secret ?? null,
+          remotePubkey: data.remotePubkey ?? null,
+        })) ??
+        (await tx.bunkerConnection.create({
+          data: {
+            userId,
+            nsecKeyId,
+            clientPubkey,
+            ...fields,
+            logoUrl: data.logoUrl,
+            secret,
+            remotePubkey: data.remotePubkey,
+          },
+        }));
       if (unique.length > 0) {
         await tx.connectionPermission.createMany({
           data: unique.map((p) => ({
@@ -140,6 +154,40 @@ export class ConnectionsService {
       where: { id: conn.id },
       include: { permissions: true },
     });
+  }
+
+  /**
+   * NIP-46: after a `logout` a new `connect` sets the session up again. An app may keep its key pair
+   * when it logs out, and there is one row per app key and signer key, so a new pairing takes over the
+   * row the app left, with its log history. Nothing of the old session comes back with it: the
+   * permissions and the pairing secret are the new ones. Only a row the app itself ended: one the
+   * operator revoked stays revoked until the operator reactivates or deletes it.
+   */
+  private async reopenLoggedOut(
+    tx: Prisma.TransactionClient,
+    nsecKeyId: string,
+    clientPubkey: string,
+    data: Prisma.BunkerConnectionUpdateManyMutationInput,
+  ): Promise<{ id: string } | null> {
+    const loggedOut = {
+      nsecKeyId,
+      clientPubkey,
+      status: 'REVOKED' as const,
+      loggedOutAt: { not: null },
+    };
+    const row = await tx.bunkerConnection.findFirst({
+      where: loggedOut,
+      select: { id: true },
+    });
+    if (!row) return null;
+    // The condition is part of the write, so of two pairings at the same moment only one gets the row.
+    const claimed = await tx.bunkerConnection.updateMany({
+      where: { ...loggedOut, id: row.id },
+      data: { ...data, loggedOutAt: null },
+    });
+    if (claimed.count === 0) return null;
+    await tx.connectionPermission.deleteMany({ where: { connectionId: row.id } });
+    return row;
   }
 
   async listConnections(userId: string) {
@@ -170,7 +218,20 @@ export class ConnectionsService {
   async updateConnectionStatus(connectionId: string, status: PrismaConnectionStatus) {
     return this.prisma.bunkerConnection.update({
       where: { id: connectionId },
-      data: { status },
+      // This status was not set by the app, whatever the one before it was (see logOutConnection).
+      data: { status, loggedOutAt: null },
+    });
+  }
+
+  /**
+   * The app ended its own session (NIP-46 `logout`): it can do nothing more from here on, and the
+   * row stays, with its log history, marked as ended by the app. A connection that is already revoked
+   * is left as it is, so a late `logout` cannot pass an operator's revoke off as the app's own.
+   */
+  async logOutConnection(connectionId: string): Promise<void> {
+    await this.prisma.bunkerConnection.updateMany({
+      where: { id: connectionId, status: { in: ['ACTIVE', 'PENDING'] } },
+      data: { status: 'REVOKED', loggedOutAt: new Date() },
     });
   }
 

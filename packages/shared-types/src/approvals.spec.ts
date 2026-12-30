@@ -179,12 +179,18 @@ describe('gated methods', () => {
     expect(isGatedMethod(method)).toBe(true);
   });
 
-  it.each(['connect', 'ping', 'get_public_key', 'switch_relays', '', 'SIGN_EVENT', 'sign_event '])(
-    'isGatedMethod(%j) is false',
-    (method) => {
-      expect(isGatedMethod(method)).toBe(false);
-    },
-  );
+  it.each([
+    'connect',
+    'ping',
+    'get_public_key',
+    'switch_relays',
+    'logout',
+    '',
+    'SIGN_EVENT',
+    'sign_event ',
+  ])('isGatedMethod(%j) is false', (method) => {
+    expect(isGatedMethod(method)).toBe(false);
+  });
 
   it('the login event kind is the NIP-98 HTTP auth kind', () => {
     expect(LOGIN_EVENT_KIND).toBe(27235);

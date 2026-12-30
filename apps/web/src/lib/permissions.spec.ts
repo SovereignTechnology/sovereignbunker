@@ -53,7 +53,7 @@ describe('permissionsFromUri', () => {
 
   it('leaves out methods that need no grant, and unknown ones', () => {
     expect(
-      permissionsFromUri('connect,ping,get_public_key,switch_relays,sign_event:1,bogus'),
+      permissionsFromUri('connect,ping,get_public_key,switch_relays,logout,sign_event:1,bogus'),
     ).toEqual([{ method: 'sign_event', kind: 1 }]);
   });
 

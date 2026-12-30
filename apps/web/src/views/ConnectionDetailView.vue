@@ -35,7 +35,7 @@ const loading = ref(true);
 const logsLoading = ref(false);
 
 // Methods the signer gates behind explicit permission (default-deny). The others
-// (connect, ping, get_public_key, switch_relays) are always available.
+// (connect, ping, get_public_key, switch_relays, logout) are always available.
 const GATED_METHODS = GATED_PERMISSION_METHODS;
 
 type Perm = { method: string; kind?: number | null; allowed?: boolean };
@@ -252,13 +252,20 @@ async function revokeConnection() {
   if (!connection.value) return;
   await api.patch(`/connections/${route.params.id}/status`, { status: 'REVOKED' });
   connection.value.status = 'REVOKED';
+  connection.value.loggedOutAt = null;
 }
 
 async function reactivateConnection() {
   if (!connection.value) return;
   await api.patch(`/connections/${route.params.id}/status`, { status: 'ACTIVE' });
   connection.value.status = 'ACTIVE';
+  connection.value.loggedOutAt = null;
 }
+
+/** The app ended the session itself (NIP-46 logout), as opposed to a revoke by the operator. */
+const loggedOut = computed(
+  () => connection.value?.status === 'REVOKED' && !!connection.value.loggedOutAt,
+);
 
 const deleteConfirmOpen = ref(false);
 const deleting = ref(false);
@@ -360,10 +367,15 @@ function formatTime(ts: string) {
           <h1 class="text-2xl font-bold">
             {{ connection.name }}
           </h1>
-          <Badge :variant="statusVariant(connection.status)">
+          <Badge v-if="loggedOut" variant="secondary">LOGGED OUT</Badge>
+          <Badge v-else :variant="statusVariant(connection.status)">
             {{ connection.status }}
           </Badge>
         </div>
+        <p v-if="loggedOut" class="text-sm mt-1" data-testid="logged-out">
+          Logged out by the app on {{ formatTime(connection.loggedOutAt) }}. It can do nothing more
+          here. To use it again, connect it with a new link.
+        </p>
         <p class="text-sm text-muted-foreground mt-1">
           Client: <PubkeyDisplay :pubkey="connection.clientPubkey" />
         </p>
@@ -486,8 +498,9 @@ function formatTime(ts: string) {
           <p class="text-sm font-medium text-blue-600 dark:text-blue-400">Default-deny</p>
           <p class="text-xs text-muted-foreground mt-1">
             Only the granted permissions below are enforced. <span class="font-mono">connect</span>,
-            <span class="font-mono">ping</span>, <span class="font-mono">get_public_key</span> and
-            <span class="font-mono">switch_relays</span> are always available.
+            <span class="font-mono">ping</span>, <span class="font-mono">get_public_key</span>,
+            <span class="font-mono">switch_relays</span> and
+            <span class="font-mono">logout</span> are always available.
           </p>
         </div>
 
@@ -512,8 +525,8 @@ function formatTime(ts: string) {
           </div>
         </div>
         <p v-else class="mb-4 text-sm text-muted-foreground">
-          No permissions granted — this connection can only use connect, ping, get_public_key and
-          switch_relays.
+          No permissions granted — this connection can only use connect, ping, get_public_key,
+          switch_relays and logout.
         </p>
 
         <!-- Quick toggle for the gated capability methods. The toggle grants the method for ALL kinds

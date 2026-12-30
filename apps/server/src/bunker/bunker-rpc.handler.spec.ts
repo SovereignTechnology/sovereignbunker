@@ -16,7 +16,11 @@ describe('BunkerRpcHandler', () => {
   let loggingService: Partial<LoggingService>;
   let eventsService: Partial<EventsService>;
   let encryption: Partial<EncryptionService>;
-  let approvals: { open: ReturnType<typeof vi.fn>; canAsk: boolean };
+  let approvals: {
+    open: ReturnType<typeof vi.fn>;
+    cancelForConnection: ReturnType<typeof vi.fn>;
+    canAsk: boolean;
+  };
 
   const signEvent = vi.fn().mockResolvedValue('{"sig":"deadbeef"}');
   const nip04Encrypt = vi.fn().mockResolvedValue('enc04');
@@ -81,6 +85,7 @@ describe('BunkerRpcHandler', () => {
     connections = {
       findByClientAndSigner: vi.fn().mockResolvedValue(null),
       updateConnectionStatus: vi.fn().mockResolvedValue(undefined as never),
+      logOutConnection: vi.fn().mockResolvedValue(undefined as never),
       setPermissions: vi.fn().mockResolvedValue(undefined as never),
       requestPermissions: vi.fn().mockResolvedValue(undefined as never),
       touchActivity: vi.fn().mockResolvedValue(undefined as never),
@@ -106,7 +111,7 @@ describe('BunkerRpcHandler', () => {
       needsRewrite: vi.fn().mockReturnValue(false),
       hmacSecret: vi.fn((v: string) => `hmac:${v}`),
     };
-    approvals = { open: vi.fn(), canAsk: true };
+    approvals = { open: vi.fn(), cancelForConnection: vi.fn().mockReturnValue(0), canAsk: true };
     handler = new BunkerRpcHandler(
       connections as ConnectionsService,
       loggingService as LoggingService,
@@ -225,6 +230,59 @@ describe('BunkerRpcHandler', () => {
       const res = await handle(request('get_public_key'));
       expect(res.result).toBe('signer-pubkey-hex');
       expect(res.error).toBeUndefined();
+    });
+  });
+
+  describe('logout', () => {
+    it('ends the connection, then what it was waiting for, and answers ack', async () => {
+      vi.mocked(connections.findByClientAndSigner!).mockResolvedValue(makeConnection([]) as never);
+      const res = await handle(request('logout'));
+      expect(res).toEqual({ id: 'req-1', result: 'ack', error: undefined });
+      expect(connections.logOutConnection).toHaveBeenCalledWith('conn-1');
+      expect(approvals.cancelForConnection).toHaveBeenCalledWith('conn-1');
+      // Ended first: a held request that is answered now is judged afresh, and must find it ended.
+      expect(vi.mocked(connections.logOutConnection!).mock.invocationCallOrder[0]!).toBeLessThan(
+        approvals.cancelForConnection.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it('needs no permission, is never held, and leaves its line in the log', async () => {
+      vi.mocked(connections.findByClientAndSigner!).mockResolvedValue(
+        makeConnection([], 'ACTIVE', undefined, 'ASK') as never,
+      );
+      await handle(request('logout'));
+      expect(approvals.open).not.toHaveBeenCalled();
+      expect(connections.requestPermissions).not.toHaveBeenCalled();
+      expect(loggingService.logSigningAction).toHaveBeenCalledWith(
+        expect.objectContaining({ connectionId: 'conn-1', method: 'logout', result: 'APPROVED' }),
+      );
+      expect(eventsService.publishUserActivity).toHaveBeenCalledWith('user-1');
+    });
+
+    it('ends only the connection of the key that signed the request, whatever it names', async () => {
+      vi.mocked(connections.findByClientAndSigner!).mockResolvedValue(makeConnection([]) as never);
+      await handle(request('logout', ['conn-2', 'another-client-pubkey']));
+      expect(connections.findByClientAndSigner).toHaveBeenCalledWith(CLIENT, SIGNER);
+      expect(connections.logOutConnection).toHaveBeenCalledTimes(1);
+      expect(connections.logOutConnection).toHaveBeenCalledWith('conn-1');
+      expect(approvals.cancelForConnection).toHaveBeenCalledTimes(1);
+      expect(approvals.cancelForConnection).toHaveBeenCalledWith('conn-1');
+    });
+
+    it('an unknown client (one that already logged out, too) ends nothing', async () => {
+      const res = await handle(request('logout'));
+      expect(res).toEqual({ id: 'req-1', error: 'Unknown client' });
+      expect(connections.logOutConnection).not.toHaveBeenCalled();
+      expect(approvals.cancelForConnection).not.toHaveBeenCalled();
+    });
+
+    it('never says ack when the connection could not be ended', async () => {
+      vi.mocked(connections.findByClientAndSigner!).mockResolvedValue(makeConnection([]) as never);
+      vi.mocked(connections.logOutConnection!).mockRejectedValue(new Error('database is down'));
+      const res = await handle(request('logout'));
+      expect(res.result).toBeUndefined();
+      expect(res.error).toBe('database is down');
+      expect(approvals.cancelForConnection).not.toHaveBeenCalled();
     });
   });
 
