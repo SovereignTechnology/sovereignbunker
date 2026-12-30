@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { accountLogEntry } from './account-log.js';
 import * as argon2 from 'argon2';
 import { Prisma } from '@/generated/prisma/client.js';
 import type { User } from '@/generated/prisma/client.js';
@@ -112,17 +113,44 @@ export class UsersService {
     });
   }
 
-  async updateTotpSecret(userId: string, encryptedSecret: string): Promise<void> {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { totpSecret: encryptedSecret, totpEnabled: true },
+  /**
+   * Store the same TOTP secret under another key. Does nothing if the secret is no longer the one that
+   * was read, so it can never bring back a secret that was replaced or turned off in the meantime.
+   */
+  async updateTotpSecret(userId: string, from: string, to: string): Promise<void> {
+    await this.prisma.user.updateMany({
+      where: { id: userId, totpSecret: from },
+      data: { totpSecret: to },
+    });
+  }
+
+  /** Turn TOTP on together with its recovery codes: one never exists without the other. */
+  async enableTotp(
+    userId: string,
+    encryptedSecret: string,
+    recoveryCodeHashes: string[],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { totpSecret: encryptedSecret, totpEnabled: true },
+      });
+      await tx.recoveryCode.deleteMany({ where: { userId } });
+      await tx.recoveryCode.createMany({
+        data: recoveryCodeHashes.map((codeHash) => ({ userId, codeHash })),
+      });
+      await tx.signingLog.create({ data: accountLogEntry(userId, 'totp_on') });
     });
   }
 
   async disableTotp(userId: string): Promise<void> {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { totpSecret: null, totpEnabled: false },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { totpSecret: null, totpEnabled: false },
+      });
+      await tx.recoveryCode.deleteMany({ where: { userId } });
+      await tx.signingLog.create({ data: accountLogEntry(userId, 'totp_off') });
     });
   }
 

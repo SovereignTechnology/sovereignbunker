@@ -15,11 +15,16 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
-import { LoginRequestSchema, RegisterRequestSchema } from '@bunker46/shared-types';
+import {
+  LoginRequestSchema,
+  RecoveryCodeVerifySchema,
+  RegisterRequestSchema,
+} from '@bunker46/shared-types';
 import type { RegistrationResponseJSON, AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { AuthService } from './auth.service.js';
 import { TotpService } from './totp.service.js';
 import { PasskeyService } from './passkey.service.js';
+import { RecoveryCodesService, generateRecoveryCodes } from './recovery-codes.service.js';
 import { UsersService } from '../users/users.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { TotpVerifiedGuard } from './guards/totp-verified.guard.js';
@@ -92,6 +97,7 @@ export class AuthController {
     private readonly totpService: TotpService,
     private readonly passkeyService: PasskeyService,
     private readonly usersService: UsersService,
+    private readonly recoveryCodes: RecoveryCodesService,
   ) {}
 
   /**
@@ -184,25 +190,75 @@ export class AuthController {
     return this.issueSession(reply, result);
   }
 
-  // The ONLY authenticated endpoint that intentionally accepts a pre-TOTP partial token: it is the
-  // step that completes the second factor. Every other authenticated route below adds
-  // TotpVerifiedGuard so a partial token cannot read or mutate account/2FA state.
+  // This and `totp/recovery` are the ONLY authenticated endpoints that intentionally accept a
+  // pre-TOTP partial token: they are the step that completes the second factor. Every other
+  // authenticated route below adds TotpVerifiedGuard so a partial token cannot read or mutate
+  // account/2FA state.
   @Post('totp/verify')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @AuthThrottle()
   @HttpCode(HttpStatus.OK)
   async verifyTotp(
-    @Req() req: FastifyRequest & { user: { sub: string } },
+    @Req() req: FastifyRequest & { user: { sub: string; passwordStep?: string } },
     @Res({ passthrough: true }) reply: FastifyReply,
     @Body() body: { code: string },
   ) {
     const result = await this.authService.verifyTotp(
       req.user.sub,
+      req.user.passwordStep,
       body.code,
       sessionContextFromRequest(req),
     );
     return this.issueSession(reply, result);
+  }
+
+  @Post('totp/recovery')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @AuthThrottle()
+  @HttpCode(HttpStatus.OK)
+  async verifyRecoveryCode(
+    @Req() req: FastifyRequest & { user: { sub: string; passwordStep?: string } },
+    @Res({ passthrough: true }) reply: FastifyReply,
+    @Body() body: unknown,
+  ) {
+    const parsed = RecoveryCodeVerifySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten().fieldErrors as Record<string, string[]>);
+    }
+    const result = await this.authService.verifyRecoveryCode(
+      req.user.sub,
+      req.user.passwordStep,
+      parsed.data.code,
+      sessionContextFromRequest(req),
+    );
+    return this.issueSession(reply, result);
+  }
+
+  @Get('totp/recovery-codes')
+  @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
+  @ApiBearerAuth()
+  async recoveryCodesLeft(@Req() req: FastifyRequest & { user: { sub: string } }) {
+    return { left: await this.recoveryCodes.countLeft(req.user.sub) };
+  }
+
+  /** Ten new codes; the old ones stop working. The answer is the only time they are shown. */
+  @Post('totp/recovery-codes')
+  @AuthThrottle()
+  @UseGuards(JwtAuthGuard, TotpVerifiedGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  async newRecoveryCodes(
+    @Req() req: FastifyRequest & { user: { sub: string } },
+    @Body() body: { password?: string },
+  ) {
+    await this.requireCurrentPassword(req.user.sub, body?.password);
+    const recoveryCodes = await this.recoveryCodes.replace(
+      req.user.sub,
+      sessionContextFromRequest(req),
+    );
+    return { recoveryCodes };
   }
 
   @Post('totp/setup')
@@ -218,7 +274,7 @@ export class AuthController {
 
   /**
    * Step-up check for mutations that change the account's second-factor material (TOTP enable/disable,
-   * passkey register/delete). A stolen access token alone must not be enough to lock the owner out
+   * new recovery codes, passkey register/delete). A stolen access token alone must not be enough to lock the owner out
    * or plant an attacker-controlled factor, so these all require the current password.
    */
   private async requireCurrentPassword(userId: string, password: unknown): Promise<void> {
@@ -245,11 +301,12 @@ export class AuthController {
     const valid = result.valid;
     if (!valid) return { success: false, message: 'Invalid TOTP code' };
 
-    await this.totpService.enableTotp(req.user.sub, body.secret);
+    const { codes: recoveryCodes, hashes } = generateRecoveryCodes(req.user.sub);
+    await this.totpService.enableTotp(req.user.sub, body.secret, hashes);
     if (req.user.sessionId) {
       await this.authService.revokeSession(req.user.sub, req.user.sessionId);
     }
-    return { success: true, requireReauth: true };
+    return { success: true, requireReauth: true, recoveryCodes };
   }
 
   @Delete('totp')

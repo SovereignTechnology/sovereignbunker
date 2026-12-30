@@ -10,6 +10,8 @@ interface JwtPayload {
   totpEnabled?: boolean;
   sessionId?: string;
   role?: string;
+  /** Only in the token that the password step of a sign-in hands out. */
+  passwordStep?: string;
 }
 
 type RequestWithHeaders = FastifyRequest & {
@@ -47,6 +49,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       totpEnabled: payload.totpEnabled ?? false,
       sessionId: payload.sessionId,
       role: payload.role,
+      passwordStep: payload.passwordStep,
     };
   }
 }

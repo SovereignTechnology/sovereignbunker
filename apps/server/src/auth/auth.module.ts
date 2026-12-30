@@ -7,6 +7,7 @@ import { AuthController } from './auth.controller.js';
 import { JwtStrategy } from './strategies/jwt.strategy.js';
 import { TotpService } from './totp.service.js';
 import { PasskeyService } from './passkey.service.js';
+import { RecoveryCodesService } from './recovery-codes.service.js';
 import { UsersModule } from '../users/users.module.js';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
 
@@ -45,6 +46,7 @@ import { EncryptionService } from '../common/crypto/encryption.service.js';
     JwtStrategy,
     TotpService,
     PasskeyService,
+    RecoveryCodesService,
     EncryptionService,
   ],
   controllers: [AuthController],

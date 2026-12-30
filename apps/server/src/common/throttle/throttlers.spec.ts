@@ -31,6 +31,8 @@ const CREDENTIAL_ROUTES = [
   'AuthController.register',
   'AuthController.login',
   'AuthController.verifyTotp',
+  'AuthController.verifyRecoveryCode',
+  'AuthController.newRecoveryCodes',
   'AuthController.setupTotp',
   'AuthController.enableTotp',
   'AuthController.disableTotp',

@@ -127,6 +127,22 @@ check "file_env: missing file is an error" \
 check "file_env: plain VAR without _FILE untouched" \
   test "$(env -i PATH="$PATH" JWT_SECRET=plain "$SH" -c ". '$FE'; sb_load_file_env && printf '%s' \"\$JWT_SECRET\"")" = plain
 
+# --- apps/server/docker-recover-account.sh: laid out as in the image, with a stand-in for node -------
+mkdir -p "$T/app" "$T/bin"
+cp "$FE" "$T/app/docker-file-env.sh"
+cp "$ROOT/apps/server/docker-recover-account.sh" "$T/app/recover-account.sh"
+printf '#!/bin/sh\nprintf "%%s|" "$PWD" "${DATABASE_URL-unset}" "${JWT_SECRET-unset}" "$@"\n' >"$T/bin/node"
+chmod +x "$T/bin/node"
+printf 'postgresql://db\n' >"$T/dburl"
+APP="$(cd "$T/app" && pwd)"
+# ra [VAR=value ...] -> what the command is started with, from another directory
+ra() { (cd / && env -i PATH="$T/bin:$PATH" "$@" "$SH" "$T/app/recover-account.sh" --user 'a b' --disable-totp 2>/dev/null); }
+check "recover-account: database address from its file, no other secret, arguments kept" \
+  test "$(ra DATABASE_URL_FILE="$T/dburl" JWT_SECRET_FILE="$T/f1")" = "$APP|postgresql://db|unset|dist/cli/recover-account.js|--user|a b|--disable-totp|"
+check "recover-account: plain DATABASE_URL works" \
+  test "$(ra DATABASE_URL=plain)" = "$APP|plain|unset|dist/cli/recover-account.js|--user|a b|--disable-totp|"
+check "recover-account: an unreadable address file stops it" test -z "$(ra DATABASE_URL_FILE="$T/none")"
+
 # --- apps/web/docker-entrypoint.sh: which peer Caddy trusts for X-Forwarded-For -------------------
 WE="$ROOT/apps/web/docker-entrypoint.sh"
 printf 'Iface\tDestination\tGateway\tFlags\neth0\t00000000\t010012AC\t0003\neth0\t000012AC\t00000000\t0001\n' >"$T/route"

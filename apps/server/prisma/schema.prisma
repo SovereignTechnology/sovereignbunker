@@ -19,8 +19,9 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  sessions     Session[]
-  passkeys     Passkey[]
+  sessions      Session[]
+  passkeys      Passkey[]
+  recoveryCodes RecoveryCode[]
   nsecKeys     NsecKey[]
   connections  BunkerConnection[]
   signingLogs  SigningLog[]
@@ -51,6 +52,21 @@ model Session {
 
   @@index([userId])
   @@map("sessions")
+}
+
+/// One-time codes that stand in for a TOTP code when the authenticator is lost. A row exists only
+/// while its code still works: using a code deletes it.
+model RecoveryCode {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  /// SHA-256 of the user id and the code (125 random bits); the code itself is never stored.
+  codeHash  String   @unique @map("code_hash")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("recovery_codes")
 }
 
 model Passkey {

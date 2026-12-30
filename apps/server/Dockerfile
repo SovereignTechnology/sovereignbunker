@@ -37,7 +37,8 @@ COPY --from=deps /app/apps/server/node_modules ./apps/server/node_modules
 COPY --from=build /app/apps/server/package.json ./package.json
 COPY --from=build /app/apps/server/prisma.config.ts ./prisma.config.ts
 COPY apps/server/docker-entrypoint.sh apps/server/docker-file-env.sh ./
-RUN chmod +x ./docker-entrypoint.sh
+COPY apps/server/docker-recover-account.sh ./recover-account.sh
+RUN chmod +x ./docker-entrypoint.sh ./recover-account.sh
 
 USER bunker
 EXPOSE 3000

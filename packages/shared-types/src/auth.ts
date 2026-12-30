@@ -17,6 +17,15 @@ export const TotpVerifySchema = z.object({
 });
 export type TotpVerify = z.infer<typeof TotpVerifySchema>;
 
+/** A one-time recovery code as the user typed it; the server ignores case, spaces and dashes. */
+export const RecoveryCodeVerifySchema = z.object({
+  code: z.string().min(1).max(64),
+});
+export type RecoveryCodeVerify = z.infer<typeof RecoveryCodeVerifySchema>;
+
+/** The rule for a new password, wherever one is set. */
+export const NewPasswordSchema = RegisterRequestSchema.shape.password;
+
 export const AuthTokensSchema = z.object({
   accessToken: z.string(),
   /**

@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UsersService } from '../users/users.service.js';
 import { TotpService } from './totp.service.js';
+import { RecoveryCodesService } from './recovery-codes.service.js';
 import { randomBytes, createHmac } from 'node:crypto';
 
 interface JwtPayload {
@@ -21,6 +22,7 @@ export class AuthService {
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     private readonly totpService: TotpService,
+    private readonly recoveryCodes: RecoveryCodesService,
     @Inject('REFRESH_TOKEN_SECRET') private readonly refreshTokenSecret: string,
   ) {}
 
@@ -86,6 +88,7 @@ export class AuthService {
             username: user.username,
             totpVerified: false,
             totpEnabled: true,
+            passwordStep: this.passwordStep(user.passwordHash),
           },
           { expiresIn: '5m' },
         ),
@@ -95,12 +98,32 @@ export class AuthService {
     return this.createTokens(user.id, user.username, true, sessionContext, user.role, false);
   }
 
+  /** Names the password that was checked, so that the second step ends with it. */
+  private passwordStep(passwordHash: string): string {
+    return createHmac('sha256', this.refreshTokenSecret)
+      .update(`password-step:${passwordHash}`)
+      .digest('base64url');
+  }
+
+  /**
+   * The account a second factor completes the sign-in of. Only the token `login` hands out leads here,
+   * and only while the password it stands for is still the account's: not after a change or a recovery.
+   */
+  private async accountAfterPassword(userId: string, passwordStep: string | undefined) {
+    const user = await this.usersService.findById(userId);
+    if (!passwordStep || passwordStep !== this.passwordStep(user.passwordHash)) {
+      throw new UnauthorizedException('Sign in with your password again');
+    }
+    return user;
+  }
+
   async verifyTotp(
     userId: string,
+    passwordStep: string | undefined,
     code: string,
     sessionContext?: { ipAddress?: string; userAgent?: string },
   ) {
-    const user = await this.usersService.findById(userId);
+    const user = await this.accountAfterPassword(userId, passwordStep);
     if (!user.totpEnabled || !user.totpSecret) {
       throw new ForbiddenException('TOTP not enabled');
     }
@@ -109,6 +132,30 @@ export class AuthService {
     if (!valid) throw new UnauthorizedException('Invalid TOTP code');
 
     return this.createTokens(user.id, user.username, true, sessionContext, user.role, true);
+  }
+
+  /** The second factor for someone who lost their authenticator. */
+  async verifyRecoveryCode(
+    userId: string,
+    passwordStep: string | undefined,
+    code: string,
+    sessionContext?: { ipAddress?: string; userAgent?: string },
+  ) {
+    const user = await this.accountAfterPassword(userId, passwordStep);
+    if (!user.totpEnabled) throw new ForbiddenException('TOTP not enabled');
+
+    const recoveryCodesLeft = await this.recoveryCodes.use(user.id, code, sessionContext);
+    if (recoveryCodesLeft === null) throw new UnauthorizedException('Invalid recovery code');
+
+    const tokens = await this.createTokens(
+      user.id,
+      user.username,
+      true,
+      sessionContext,
+      user.role,
+      true,
+    );
+    return { ...tokens, recoveryCodesLeft };
   }
 
   async refreshTokens(

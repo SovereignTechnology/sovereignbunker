@@ -146,6 +146,34 @@ case "$codes" in
   *) nok "logins through the trusted host path with 11 forwarded addresses:$codes" ;;
 esac
 
+# 4c. Getting back into an account from the server's command line (docs/ACCOUNT-RECOVERY.md).
+api() { # api <path> <json> -> HTTP status, as a client with an address (and a rate limit) of its own
+  curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H 'x-forwarded-for: 198.51.100.50' \
+    --data "$2" "http://127.0.0.1:8080/api/auth/$1" || true
+}
+creds() { printf '{"username":"smoke-owner","password":"%s"}' "$1"; }
+OLD_PW="$(openssl rand -hex 12)"
+NEW_PW="$(openssl rand -hex 12)"
+case "$(api register "$(creds "$OLD_PW")")" in 20?) ok "first account registered" ;; *) nok "could not register the first account" ;; esac
+if printf '%s\n' "$NEW_PW" | docker exec -i "$SERVER" ./recover-account.sh --user smoke-owner --reset-password --password-stdin --disable-totp >"$T/recover.out" 2>&1; then
+  ok "recover-account.sh ran in the container"
+else
+  nok "recover-account.sh failed: $(head -c 300 "$T/recover.out")"
+fi
+if grep -qF -e "$NEW_PW" "$T/recover.out"; then nok "recover-account.sh printed the password"; else ok "recover-account.sh does not print the password"; fi
+codes="$(api login "$(creds "$OLD_PW")") $(api login "$(creds "$NEW_PW")")"
+case "$codes" in "401 20"?) ok "old password refused, new one accepted" ;; *) nok "logins with the old and the new password: $codes" ;; esac
+if printf 'short\n' | docker exec -i "$SERVER" ./recover-account.sh --user smoke-owner --reset-password --password-stdin >/dev/null 2>&1; then
+  nok "recover-account.sh took a password that is too short"
+else
+  ok "recover-account.sh refuses a password that is too short"
+fi
+if docker exec "$SERVER" ./recover-account.sh --user smoke-nouser --disable-totp >/dev/null 2>&1; then
+  nok "recover-account.sh accepted an unknown user"
+else
+  ok "recover-account.sh refuses an unknown user"
+fi
+
 # 5. Encrypted backup with NO secret in the environment (no SB_SECRETS_DIR either: docker compose
 #    exec must not need the secret files).
 age-keygen -o "$T/backup.key" 2>/dev/null
