@@ -11,8 +11,8 @@ import Card from '@/components/ui/Card.vue';
 
 const router = useRouter();
 const route = useRoute();
-// Back to the page they were sent from (an approval link, say), else the dashboard.
-const afterVerify = safeRedirectPath(route.query.redirect) ?? '/dashboard';
+/** The page they were sent from (an approval link, say). */
+const cameFrom = safeRedirectPath(route.query.redirect);
 const auth = useAuthStore();
 const settings = useSettingsStore();
 
@@ -41,7 +41,7 @@ async function handleVerify() {
     auth.setUser(profile);
     await settings.load(res.accessToken);
     // The authenticator is probably gone: the security page is where to set up a new one.
-    router.push(useRecovery.value && !route.query.redirect ? '/settings/security' : afterVerify);
+    router.push(cameFrom ?? (useRecovery.value ? '/settings/security' : '/dashboard'));
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Invalid code';
   } finally {

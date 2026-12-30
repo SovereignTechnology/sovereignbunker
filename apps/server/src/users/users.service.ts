@@ -112,11 +112,14 @@ export class UsersService {
     });
   }
 
-  /** Store the same TOTP secret under another key. Never turns TOTP back on if it was just turned off. */
-  async updateTotpSecret(userId: string, encryptedSecret: string): Promise<void> {
+  /**
+   * Store the same TOTP secret under another key. Does nothing if the secret is no longer the one that
+   * was read, so it can never bring back a secret that was replaced or turned off in the meantime.
+   */
+  async updateTotpSecret(userId: string, from: string, to: string): Promise<void> {
     await this.prisma.user.updateMany({
-      where: { id: userId, totpEnabled: true },
-      data: { totpSecret: encryptedSecret },
+      where: { id: userId, totpSecret: from },
+      data: { totpSecret: to },
     });
   }
 

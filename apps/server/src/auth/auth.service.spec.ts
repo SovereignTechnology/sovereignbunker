@@ -6,6 +6,7 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import type { UsersService } from '../users/users.service.js';
 import type { JwtService } from '@nestjs/jwt';
 import type { TotpService } from './totp.service.js';
+import type { RecoveryCodesService } from './recovery-codes.service.js';
 
 /** Session row shape returned by prisma.session.findMany with listSessions select */
 type SessionRow = {
@@ -38,6 +39,7 @@ describe('AuthService', () => {
   let usersService: Partial<UsersService>;
   let jwtService: Partial<JwtService>;
   let totpService: Partial<TotpService>;
+  let recoveryCodes: { use: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     prisma = {
@@ -71,11 +73,13 @@ describe('AuthService', () => {
     totpService = {
       verifyToken: vi.fn().mockReturnValue(true),
     };
+    recoveryCodes = { use: vi.fn().mockResolvedValue(9) };
     authService = new AuthService(
       prisma as PrismaService,
       usersService as UsersService,
       jwtService as JwtService,
       totpService as TotpService,
+      recoveryCodes as unknown as RecoveryCodesService,
       TEST_JWT_SECRET,
     );
   });
@@ -190,6 +194,40 @@ describe('AuthService', () => {
       const result = await authService.verifyTotp('user-1', '123456');
       expect(result.requiresTotp).toBe(false);
       expect(result.accessToken).toBe('access-token');
+    });
+  });
+
+  describe('verifyRecoveryCode', () => {
+    const withTotp = { ...mockUser, totpEnabled: true, totpSecret: 'encrypted' };
+
+    it('refuses an account without TOTP, before looking at the code', async () => {
+      await expect(authService.verifyRecoveryCode('user-1', 'any')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(recoveryCodes.use).not.toHaveBeenCalled();
+    });
+
+    it('refuses a code that is not valid and starts no session', async () => {
+      vi.mocked(usersService.findById!).mockResolvedValue(withTotp);
+      recoveryCodes.use.mockResolvedValue(null);
+      await expect(authService.verifyRecoveryCode('user-1', 'wrong')).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(prisma.session!.create).not.toHaveBeenCalled();
+    });
+
+    it('starts a full session and says how many codes are left, the last one included', async () => {
+      vi.mocked(usersService.findById!).mockResolvedValue(withTotp);
+      recoveryCodes.use.mockResolvedValue(0);
+      const context = { ipAddress: '192.0.2.1', userAgent: 'vitest' };
+      const result = await authService.verifyRecoveryCode('user-1', 'code', context);
+      expect(recoveryCodes.use).toHaveBeenCalledWith('user-1', 'code', context);
+      expect(result).toMatchObject({
+        accessToken: 'access-token',
+        requiresTotp: false,
+        recoveryCodesLeft: 0,
+      });
+      expect(prisma.session!.create).toHaveBeenCalledTimes(1);
     });
   });
 

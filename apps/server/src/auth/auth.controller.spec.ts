@@ -7,6 +7,7 @@ import { TotpVerifiedGuard } from './guards/totp-verified.guard.js';
 import type { AuthService } from './auth.service.js';
 import type { TotpService } from './totp.service.js';
 import type { PasskeyService } from './passkey.service.js';
+import type { RecoveryCodesService } from './recovery-codes.service.js';
 import type { UsersService } from '../users/users.service.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 
@@ -39,6 +40,11 @@ describe('AuthController', () => {
     count: vi.fn().mockResolvedValue(1),
   };
 
+  const mockRecoveryCodes = {
+    countLeft: vi.fn().mockResolvedValue(7),
+    replace: vi.fn().mockResolvedValue(['new-code']),
+  };
+
   let controller: AuthController;
   let envBackup: string | undefined;
 
@@ -48,6 +54,7 @@ describe('AuthController', () => {
       mockTotpService as TotpService,
       mockPasskeyService as PasskeyService,
       mockUsersService as unknown as UsersService,
+      mockRecoveryCodes as unknown as RecoveryCodesService,
     );
     envBackup = process.env['ALLOW_REGISTRATION'];
     mockAuthService.register.mockClear();
@@ -209,6 +216,8 @@ describe('AuthController', () => {
       ['disableTotp'],
       ['setupTotp'],
       ['enableTotp'],
+      ['recoveryCodesLeft'],
+      ['newRecoveryCodes'],
       ['listSessions'],
       ['revokeSession'],
       ['revokeAllOtherSessions'],
@@ -222,10 +231,78 @@ describe('AuthController', () => {
       expect(guards).toContain(TotpVerifiedGuard);
     });
 
-    it('keeps totp/verify open to a partial token (JwtAuthGuard only)', () => {
-      const guards = methodGuards(proto.verifyTotp);
-      expect(guards).toContain(JwtAuthGuard);
-      expect(guards).not.toContain(TotpVerifiedGuard);
+    it.each([['verifyTotp'], ['verifyRecoveryCode']])(
+      'keeps %s, the second factor itself, open to a partial token (JwtAuthGuard only)',
+      (name) => {
+        const guards = methodGuards((proto as Record<string, never>)[name]);
+        expect(guards).toContain(JwtAuthGuard);
+        expect(guards).not.toContain(TotpVerifiedGuard);
+      },
+    );
+  });
+
+  describe('recovery codes', () => {
+    const req = {
+      user: { sub: 'user-1' },
+      headers: { 'user-agent': 'vitest' },
+      ip: '192.0.2.1',
+    } as unknown as FastifyRequest & { user: { sub: string } };
+    const reply = { setCookie: vi.fn(), header: vi.fn() } as unknown as FastifyReply;
+    const service = mockAuthService as typeof mockAuthService & {
+      verifyRecoveryCode: ReturnType<typeof vi.fn>;
+    };
+    const users = mockUsersService as typeof mockUsersService & {
+      findById: ReturnType<typeof vi.fn>;
+      verifyPassword: ReturnType<typeof vi.fn>;
+    };
+
+    beforeEach(() => {
+      service.verifyRecoveryCode = vi.fn().mockResolvedValue({
+        accessToken: 'at',
+        refreshToken: 'rt',
+        requiresTotp: false,
+        recoveryCodesLeft: 9,
+      });
+      users.findById = vi.fn().mockResolvedValue({ id: 'user-1' });
+      users.verifyPassword = vi.fn().mockResolvedValue(true);
+      mockRecoveryCodes.replace.mockClear();
+    });
+
+    it('signs in with a code and keeps the refresh token out of the body', async () => {
+      const result = await controller.verifyRecoveryCode(req, reply, { code: 'abc' });
+      expect(service.verifyRecoveryCode).toHaveBeenCalledWith(
+        'user-1',
+        'abc',
+        expect.objectContaining({ userAgent: 'vitest' }),
+      );
+      expect(result).toMatchObject({ accessToken: 'at', recoveryCodesLeft: 9 });
+      expect(result).not.toHaveProperty('refreshToken');
+    });
+
+    it.each([[undefined], [{}], [{ code: '' }], [{ code: 5 }], [{ code: 'x'.repeat(65) }]])(
+      'answers 400 to %j',
+      async (body) => {
+        await expect(controller.verifyRecoveryCode(req, reply, body)).rejects.toMatchObject({
+          status: 400,
+        });
+        expect(service.verifyRecoveryCode).not.toHaveBeenCalled();
+      },
+    );
+
+    it('makes new codes only with the current password', async () => {
+      users.verifyPassword.mockResolvedValue(false);
+      await expect(controller.newRecoveryCodes(req, { password: 'wrong' })).rejects.toThrow();
+      await expect(controller.newRecoveryCodes(req, {})).rejects.toThrow();
+      expect(mockRecoveryCodes.replace).not.toHaveBeenCalled();
+
+      users.verifyPassword.mockResolvedValue(true);
+      await expect(controller.newRecoveryCodes(req, { password: 'right' })).resolves.toEqual({
+        recoveryCodes: ['new-code'],
+      });
+    });
+
+    it('says how many are left, never which', async () => {
+      await expect(controller.recoveryCodesLeft(req)).resolves.toEqual({ left: 7 });
     });
   });
 

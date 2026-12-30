@@ -29,7 +29,7 @@ export class TotpService {
     if (result.valid && userId && this.encryption.needsRewrite('totp', encryptedSecret)) {
       // Opportunistically move pre-split ciphertext onto the TOTP key (v3).
       this.usersService
-        .updateTotpSecret(userId, this.encryption.encryptFor('totp', secret))
+        .updateTotpSecret(userId, encryptedSecret, this.encryption.encryptFor('totp', secret))
         .catch(() => undefined);
     }
     return result.valid;
