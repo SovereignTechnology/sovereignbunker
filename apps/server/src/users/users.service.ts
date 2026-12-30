@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { accountLogEntry } from './account-log.js';
 import * as argon2 from 'argon2';
 import { Prisma } from '@/generated/prisma/client.js';
 import type { User } from '@/generated/prisma/client.js';
@@ -138,6 +139,7 @@ export class UsersService {
       await tx.recoveryCode.createMany({
         data: recoveryCodeHashes.map((codeHash) => ({ userId, codeHash })),
       });
+      await tx.signingLog.create({ data: accountLogEntry(userId, 'totp_on') });
     });
   }
 
@@ -148,6 +150,7 @@ export class UsersService {
         data: { totpSecret: null, totpEnabled: false },
       });
       await tx.recoveryCode.deleteMany({ where: { userId } });
+      await tx.signingLog.create({ data: accountLogEntry(userId, 'totp_off') });
     });
   }
 

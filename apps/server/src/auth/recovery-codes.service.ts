@@ -59,9 +59,21 @@ export class RecoveryCodesService {
   /** Use up a code. Returns how many are left, or null when the code is not valid (any more). */
   async use(userId: string, input: string, context?: Context): Promise<number | null> {
     const code = normalizeRecoveryCode(input);
-    if (!code) return null;
-    const codeHash = hashRecoveryCode(userId, code);
+    const left = code ? await this.spend(userId, hashRecoveryCode(userId, code), context) : null;
+    if (left !== null) return left;
+    // Whoever gets here knew the password, so the owner should be able to see it.
+    await this.prisma.signingLog.create({
+      data: accountLogEntry(
+        userId,
+        'recovery_code',
+        { ipAddress: context?.ipAddress ?? null },
+        'DENIED',
+      ),
+    });
+    return null;
+  }
 
+  private spend(userId: string, codeHash: string, context?: Context): Promise<number | null> {
     return this.prisma.$transaction(async (tx) => {
       // The delete is the check: of two requests with the same code only one removes the row.
       const used = await tx.recoveryCode.deleteMany({ where: { userId, codeHash } });

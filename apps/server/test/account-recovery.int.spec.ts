@@ -54,6 +54,7 @@ describe.skipIf(!RUN)('account recovery (DB integration)', () => {
     });
     const { codes, hashes } = generateRecoveryCodes(user.id);
     await users.enableTotp(user.id, 'encrypted-secret', hashes);
+    await prisma.signingLog.deleteMany({ where: { userId: user.id } });
     await seedSession(user.id);
     await prisma.passkey.create({
       data: {
@@ -97,7 +98,11 @@ describe.skipIf(!RUN)('account recovery (DB integration)', () => {
       await expect(service.countLeft(user.id)).resolves.toBe(8);
 
       const { logs } = await state(user.id);
-      expect(logs.map((l) => l.method)).toEqual(['recovery_code', 'recovery_code']);
+      expect(logs.map((l) => `${l.method} ${l.result}`)).toEqual([
+        'recovery_code APPROVED',
+        'recovery_code DENIED',
+        'recovery_code APPROVED',
+      ]);
       expect(logs[0]).toMatchObject({
         connectionId: null,
         connectionName: 'Account',
@@ -140,6 +145,7 @@ describe.skipIf(!RUN)('account recovery (DB integration)', () => {
     it('makes none for an account without TOTP, and turning TOTP off deletes them', async () => {
       const { user, codes } = await seed('alice');
       await users.disableTotp(user.id);
+      expect((await state(user.id)).logs.map((l) => l.method)).toEqual(['totp_off']);
       await expect(service.countLeft(user.id)).resolves.toBe(0);
       await expect(service.use(user.id, codes[0]!)).resolves.toBeNull();
       await expect(service.replace(user.id)).rejects.toThrow('TOTP not enabled');
@@ -224,7 +230,7 @@ describe.skipIf(!RUN)('account recovery (DB integration)', () => {
       expect(after).toMatchObject({ sessions: 0, codes: 0 });
       expect(after.user).toMatchObject({ totpEnabled: false, totpSecret: null });
       await expect(argon2.verify(after.user.passwordHash, 'new-password')).resolves.toBe(true);
-      expect(after.logs).toHaveLength(1);
+      expect(after.logs.map((l) => l.method)).toEqual(['account_recovery', 'totp_on']);
     });
 
     it('refuses an unknown user, another spelling of the name, and a call that would do nothing', async () => {

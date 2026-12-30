@@ -23,7 +23,10 @@ authenticator: a password manager entry of their own, or paper.
 - **TOTP turned on before this version:** the account has no codes yet. Make them the same way.
 
 The server stores only a hash of each code. The codes do not depend on any of the server's keys, so they
-keep working when those are rotated. Each use shows up as `recovery_code` in the account's activity log.
+keep working when those are rotated.
+
+The account's activity log shows `recovery_code` for each use (`DENIED` for a wrong code: somebody had the
+password), `recovery_codes_new`, `totp_on` and `totp_off`.
 
 ## The recovery command
 
@@ -56,7 +59,8 @@ What it does:
   token lasts (`JWT_EXPIRES_IN`, 15 minutes by default). If someone else may be in the account, restart the
   server with a new `JWT_SECRET` to end that at once. To sign everyone out of every account, change
   `JWT_REFRESH_SECRET` as well.
-- **Turning TOTP off also deletes the recovery codes.** Set TOTP up again after signing in.
+- **Turning TOTP off also deletes the recovery codes.** Set TOTP up again after signing in. A new password
+  alone keeps them: if someone else may have the list, make new codes after signing in.
 - **Leaves passkeys alone** and says how many there are. A passkey signs in without a password or a TOTP
   code: if one may be in the wrong hands, sign in and delete it under _Settings → Security_.
 - **Does not touch keys or connections.** Connected apps keep signing.

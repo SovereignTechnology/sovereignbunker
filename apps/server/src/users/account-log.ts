@@ -6,8 +6,9 @@ import type { Prisma } from '@/generated/prisma/client.js';
  */
 export function accountLogEntry(
   userId: string,
-  method: 'recovery_code' | 'recovery_codes_new' | 'account_recovery',
-  metadata: Prisma.InputJsonObject,
+  method: 'totp_on' | 'totp_off' | 'recovery_code' | 'recovery_codes_new' | 'account_recovery',
+  metadata: Prisma.InputJsonObject = {},
+  result: 'APPROVED' | 'DENIED' = 'APPROVED',
 ): Prisma.SigningLogUncheckedCreateInput {
   return {
     userId,
@@ -15,7 +16,7 @@ export function accountLogEntry(
     connectionName: 'Account',
     clientPubkey: '',
     method,
-    result: 'APPROVED',
+    result,
     durationMs: 0,
     metadata,
   };
