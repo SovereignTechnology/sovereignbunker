@@ -31,7 +31,9 @@ async function copy() {
     <ul
       class="grid grid-cols-1 gap-1 rounded-lg border border-border bg-muted/30 p-3 mb-3 font-mono text-xs"
     >
-      <li v-for="code in codes" :key="code" data-testid="recovery-code">{{ code }}</li>
+      <li v-for="code in codes" :key="code" data-testid="recovery-code">
+        {{ code }}
+      </li>
     </ul>
     <p v-if="copyStatus" role="status" class="text-sm text-muted-foreground mb-3">
       {{ copyStatus }}
