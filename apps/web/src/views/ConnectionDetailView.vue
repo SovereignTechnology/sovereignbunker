@@ -367,7 +367,7 @@ function formatTime(ts: string) {
           <h1 class="text-2xl font-bold">
             {{ connection.name }}
           </h1>
-          <Badge v-if="loggedOut" variant="secondary">LOGGED OUT</Badge>
+          <Badge v-if="loggedOut" variant="secondary"> LOGGED OUT </Badge>
           <Badge v-else :variant="statusVariant(connection.status)">
             {{ connection.status }}
           </Badge>

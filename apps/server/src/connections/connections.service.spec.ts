@@ -284,7 +284,10 @@ describe('ConnectionsService', () => {
         userId: 'user-1',
       } as never);
       const tx = {
-        bunkerConnection: { create: vi.fn().mockResolvedValue({ id: 'conn-9' }) },
+        bunkerConnection: {
+          findFirst: vi.fn().mockResolvedValue(null),
+          create: vi.fn().mockResolvedValue({ id: 'conn-9' }),
+        },
         connectionPermission: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       };
       const run = vi.mocked(
@@ -302,7 +305,9 @@ describe('ConnectionsService', () => {
       expect(tx.connectionPermission.createMany).toHaveBeenCalledWith({
         data: [{ connectionId: 'conn-9', method: 'sign_event', kind: 1, allowed: true }],
       });
-      // Neither write went around the transaction.
+      // Nothing went around the transaction.
+      expect(tx.bunkerConnection.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.bunkerConnection?.findFirst).not.toHaveBeenCalled();
       expect(prisma.bunkerConnection?.create).not.toHaveBeenCalled();
       expect(prisma.connectionPermission?.createMany).not.toHaveBeenCalled();
     });
@@ -893,6 +898,7 @@ describe('Connection secret handling', () => {
         findFirst: vi.fn().mockResolvedValue({ id: 'key-1', userId: 'user-1' }),
       },
       bunkerConnection: {
+        findFirst: vi.fn().mockResolvedValue(null),
         create: vi.fn().mockResolvedValue({ id: 'conn-1', status: 'PENDING' }),
         findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'conn-1' }),
         update: vi.fn().mockResolvedValue({}),
