@@ -8,9 +8,10 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { Logger } from '@nestjs/common';
 import type { KeyExportRequest } from '@bunker46/shared-types';
 import {
-  FAILED_TRIES_WINDOW_MS,
   KeyExportService,
+  MAX_EXPORTS,
   MAX_FAILED_TRIES,
+  TRIES_WINDOW_MS,
 } from './key-export.service.js';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
 import { TotpService } from '../auth/totp.service.js';
@@ -75,6 +76,8 @@ describe('KeyExportService', () => {
     user['totpSecret'] = encryption.encryptFor('totp', totpSecret);
   };
   const code = () => generateSync({ secret: totpSecret });
+  /** To the next code: one is good for a single export. Needs fake dates. */
+  const nextCode = () => vi.setSystemTime(Date.now() + 30_000);
   /** A six-digit code that is certainly not valid now. */
   const wrongCode = () => {
     const now = Date.now();
@@ -165,19 +168,38 @@ describe('KeyExportService', () => {
       expect((await service.exportKey('user-1', 'key-1', raw({ code: code() }))).key).toBe(nsec);
     });
 
-    it('asks every time: one export opens nothing for the next', async () => {
+    it('asks every time: one export opens nothing for the next, and its code is used up', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
       with2fa();
-      await service.exportKey('user-1', 'key-1', raw({ code: code() }));
+      const used = code();
+      expect(await status(service.exportKey('user-1', 'key-1', raw({ code: used })))).toBe(200);
+      expect(await status(service.exportKey('user-1', 'key-1', raw({ code: used })))).toBe(401);
+      nextCode();
+      expect(await status(service.exportKey('user-1', 'key-1', raw({ code: code() })))).toBe(200);
+      nextCode();
       expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(401);
       expect(
         await status(service.exportKey('user-1', 'key-1', raw({ password: 'x', code: code() }))),
       ).toBe(401);
     });
 
-    it('refuses the login password for the file', async () => {
-      const same = encrypted({ filePassword: PASSWORD });
-      expect(await status(service.exportKey('user-1', 'key-1', same))).toBe(400);
-      expect(log).toEqual([]);
+    it('gives one code to one of two requests sent at once', async () => {
+      with2fa();
+      const used = code();
+      const both = await Promise.all(
+        [1, 2].map(() => status(service.exportKey('user-1', 'key-1', raw({ code: used })))),
+      );
+      expect(both.sort()).toEqual([200, 401]);
+    });
+
+    it('refuses the login password for the backup, in any spelling NIP-49 takes for it', async () => {
+      const wide = PASSWORD.replace('login', 'ｌｏｇｉｎ');
+      expect(wide).not.toBe(PASSWORD);
+      for (const filePassword of [PASSWORD, wide]) {
+        const same = encrypted({ filePassword });
+        expect(await status(service.exportKey('user-1', 'key-1', same))).toBe(400);
+        expect(log.pop()).toMatchObject({ method: 'key_export', result: 'DENIED' });
+      }
       // Told only to someone who knows the password: a guess gets the same answer as any other.
       const guess = encrypted({ password: 'a wrong guess', filePassword: 'a wrong guess' });
       expect(await status(service.exportKey('user-1', 'key-1', guess))).toBe(401);
@@ -222,10 +244,17 @@ describe('KeyExportService', () => {
         );
       }
       expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(429);
-      vi.setSystemTime(Date.now() + FAILED_TRIES_WINDOW_MS - 1);
+      vi.setSystemTime(Date.now() + TRIES_WINDOW_MS - 1);
       expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(429);
       vi.setSystemTime(Date.now() + 1);
       expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(200);
+    });
+
+    it(`stops after ${MAX_EXPORTS} exports too: each holds up the signer for a moment`, async () => {
+      for (let i = 0; i < MAX_EXPORTS; i++) {
+        expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(200);
+      }
+      expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(429);
     });
 
     it('counts tries that are sent all at once', async () => {
@@ -280,11 +309,19 @@ describe('KeyExportService', () => {
       await expect(service.exportKey('user-1', 'key-1', raw())).rejects.toThrow('database is down');
     });
 
+    it('does not keep the answer back when live updates are down', async () => {
+      events.publishUserActivity.mockReturnValue(new Promise(() => undefined));
+      expect((await service.exportKey('user-1', 'key-1', raw())).key).toBe(nsec);
+      expect(await status(service.exportKey('user-1', 'key-1', raw({ password: 'no' })))).toBe(401);
+    });
+
     it('holds no secret, and neither does the server log', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
       with2fa();
       const used = code();
       const file = await service.exportKey('user-1', 'key-1', encrypted({ code: used }));
-      await service.exportKey('user-1', 'key-1', raw({ code: code() }));
+      nextCode();
+      expect((await service.exportKey('user-1', 'key-1', raw({ code: code() }))).key).toBe(nsec);
       await status(service.exportKey('user-1', 'key-1', raw({ password: 'a wrong guess' })));
       const written = JSON.stringify(log) + logLines.join('\n');
       expect(logLines.length).toBeGreaterThan(0);
@@ -295,9 +332,12 @@ describe('KeyExportService', () => {
     });
   });
 
-  it('refuses to export a stored key that is not the one its public key names', async () => {
-    key.encryptedNsec = encryption.encryptFor('nsec', bytesToHex(generateSecretKey()));
-    expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(500);
-    expect(log).toEqual([]);
+  it('refuses, and records it, when what is stored is not the key its public key names', async () => {
+    const stored = [encryption.encryptFor('nsec', bytesToHex(generateSecretKey())), 'v2:broken'];
+    for (const encryptedNsec of stored) {
+      key.encryptedNsec = encryptedNsec;
+      expect(await status(service.exportKey('user-1', 'key-1', raw()))).toBe(500);
+      expect(log.pop()).toMatchObject({ method: 'key_export', result: 'ERROR' });
+    }
   });
 });

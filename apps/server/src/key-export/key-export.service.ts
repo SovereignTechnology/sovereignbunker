@@ -22,11 +22,17 @@ import { TotpService } from '../auth/totp.service.js';
 import { EventsService } from '../events/events.service.js';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
 
-/** Failed tries an account has before exports are refused for the rest of the window. */
+/** Per account: failed tries in a row, and exports in all, before the rest of the window is refused. */
 export const MAX_FAILED_TRIES = 5;
-export const FAILED_TRIES_WINDOW_MS = 15 * 60_000;
+export const MAX_EXPORTS = 20;
+export const TRIES_WINDOW_MS = 15 * 60_000;
+/** Longer than an authenticator code can be valid, clock drift included. */
+const USED_CODE_MS = 5 * 60_000;
 
-/** One text for a wrong password, a wrong code and a missing code: it does not say which. */
+/** As NIP-49 reads a password: two that look different may be the same to it. */
+const samePassword = (a: string, b: string) => a.normalize('NFKC') === b.normalize('NFKC');
+
+/** One text for a wrong password and a wrong, used or missing code: it does not say which. */
 const WRONG_PROOF = 'Password or code is wrong';
 
 /**
@@ -38,7 +44,9 @@ const WRONG_PROOF = 'Password or code is wrong';
 @Injectable()
 export class KeyExportService {
   private readonly logger = new Logger(KeyExportService.name);
-  private readonly tries = new Map<string, { count: number; until: number }>();
+  private readonly tries = new Map<string, { failed: number; all: number; until: number }>();
+  /** The last code each account used here, so that one code is good for one export. */
+  private readonly usedCodes = new Map<string, { code: string; until: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -66,9 +74,9 @@ export class KeyExportService {
     const key = await this.prisma.nsecKey.findFirst({ where: { id: keyId, userId } });
     if (!key) throw new NotFoundException('Key not found');
 
-    this.countTry(userId);
-    const record = (result: 'APPROVED' | 'DENIED') =>
-      this.prisma.signingLog.create({
+    const tries = this.countTry(userId);
+    const record = async (result: 'APPROVED' | 'DENIED' | 'ERROR', errorMessage?: string) => {
+      await this.prisma.signingLog.create({
         data: {
           connectionId: null,
           userId,
@@ -77,31 +85,42 @@ export class KeyExportService {
           method: 'key_export',
           result,
           durationMs: Date.now() - start,
-          errorMessage: result === 'DENIED' ? WRONG_PROOF : null,
+          errorMessage,
           metadata: { keyId, publicKey: key.publicKey, format: request.format },
         },
       });
+      // Not waited for: with Redis away it does not come back, and the answer must.
+      void this.eventsService.publishUserActivity(userId);
+    };
+    const name = `${key.publicKey.slice(0, 12)}...`;
 
     if (!(await this.proves(userId, request))) {
-      this.logger.warn(`Refused to export key ${key.publicKey.slice(0, 12)}...: wrong proof`);
-      await record('DENIED');
-      await this.eventsService.publishUserActivity(userId);
+      this.logger.warn(`Refused to export key ${name}: ${WRONG_PROOF}`);
+      await record('DENIED', WRONG_PROOF);
       throw new UnauthorizedException(WRONG_PROOF);
     }
-    this.tries.delete(userId);
+    tries.failed = 0;
 
     // Said only to someone who has just given the right password, so it is no way to guess it.
-    if (request.format === 'ncryptsec' && request.filePassword === request.password) {
+    if (request.format === 'ncryptsec' && samePassword(request.filePassword, request.password)) {
+      await record('DENIED', 'The login password was chosen for the backup');
       throw new BadRequestException(
         'Choose another password for the backup: whoever gets hold of it could find out your login password from it',
       );
     }
 
-    const exported = this.encode(key, request);
+    let exported: string;
+    try {
+      exported = this.encode(key, request);
+    } catch {
+      // The cause is not passed on: the text of an error from in there may hold a piece of the key.
+      this.logger.error(`Could not export key ${name}: it does not decrypt to what it should`);
+      await record('ERROR', 'The stored key could not be read');
+      throw new InternalServerErrorException('The stored key could not be read');
+    }
     // Before the key goes out, and not caught: an export that cannot be recorded does not happen.
     await record('APPROVED');
-    this.logger.warn(`Exported key ${key.publicKey.slice(0, 12)}... as ${request.format}`);
-    await this.eventsService.publishUserActivity(userId);
+    this.logger.warn(`Exported key ${name} as ${request.format}`);
     return { format: request.format, key: exported };
   }
 
@@ -111,7 +130,13 @@ export class KeyExportService {
     if (!(await this.usersService.verifyPassword(user, password))) return false;
     if (!user.totpEnabled) return true;
     if (!user.totpSecret || !code) return false;
-    return this.totpService.verifyToken(user.totpSecret, code, user.id);
+    if (!this.totpService.verifyToken(user.totpSecret, code, user.id)) return false;
+    // Nothing is awaited from here to the end, so of two requests with one code only the first passes.
+    const now = Date.now();
+    for (const [id, u] of this.usedCodes) if (u.until <= now) this.usedCodes.delete(id);
+    if (this.usedCodes.get(userId)?.code === code) return false;
+    this.usedCodes.set(userId, { code, until: now + USED_CODE_MS });
+    return true;
   }
 
   private encode(
@@ -122,7 +147,7 @@ export class KeyExportService {
     try {
       // A backup is looked at when the original is gone, so make sure now that it is the right key.
       if (getPublicKey(secret) !== key.publicKey) {
-        throw new InternalServerErrorException('The stored key does not match its public key');
+        throw new Error('The stored key does not match its public key');
       }
       return request.format === 'ncryptsec'
         ? nip49.encrypt(secret, request.filePassword)
@@ -134,19 +159,22 @@ export class KeyExportService {
 
   /**
    * On top of the per-address limit on the route, since a stolen session can be used from many
-   * addresses. Counted before the password is checked, so tries sent all at once count too.
+   * addresses. Counted before the password is checked, so tries sent all at once count too. Exports
+   * that work are bounded as well: encrypting one takes about a second in which nothing else is signed.
    */
-  private countTry(userId: string): void {
+  private countTry(userId: string): { failed: number } {
     const now = Date.now();
     for (const [id, t] of this.tries) if (t.until <= now) this.tries.delete(id);
-    const t = this.tries.get(userId) ?? { count: 0, until: now + FAILED_TRIES_WINDOW_MS };
-    if (t.count >= MAX_FAILED_TRIES) {
+    const t = this.tries.get(userId) ?? { failed: 0, all: 0, until: now + TRIES_WINDOW_MS };
+    if (t.failed >= MAX_FAILED_TRIES || t.all >= MAX_EXPORTS) {
       throw new HttpException(
-        'Too many failed tries to export a key. Wait 15 minutes.',
+        'Too many tries to export a key. Wait 15 minutes.',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    t.count++;
+    t.failed++;
+    t.all++;
     this.tries.set(userId, t);
+    return t;
   }
 }

@@ -23,13 +23,17 @@ const error = ref('');
 const exported = ref<KeyExportDto | null>(null);
 const copied = ref(false);
 
+/** The server refuses it too; said here first, since a refusal uses up a code. */
+const samePassword = computed(
+  () => filePassword.value !== '' && filePassword.value === password.value,
+);
 const ready = computed(
   () =>
     password.value !== '' &&
     (!props.needsCode || code.value.trim() !== '') &&
     (format.value === 'nsec'
       ? confirmRaw.value
-      : filePassword.value.length >= MIN_KEY_FILE_PASSWORD),
+      : filePassword.value.length >= MIN_KEY_FILE_PASSWORD && !samePassword.value),
 );
 
 async function exportKey() {
@@ -43,10 +47,11 @@ async function exportKey() {
       ...(props.needsCode && { code: code.value }),
       ...(format.value === 'nsec' ? { confirmRaw: true } : { filePassword: filePassword.value }),
     });
+    filePassword.value = '';
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not export the key';
   } finally {
-    // A code works once; the password is asked for again after any answer.
+    // Both are asked for again after any answer, and a code is good for one export only.
     password.value = '';
     code.value = '';
     busy.value = false;
@@ -77,15 +82,12 @@ async function copy() {
           safe, then close this.
         </template>
       </p>
-      <textarea
-        :value="exported.key"
-        readonly
-        rows="3"
-        spellcheck="false"
-        aria-label="Exported key"
+      <!-- Not a form field: browsers write those to disk to restore a closed tab. -->
+      <pre
         data-testid="exported-key"
-        class="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-mono break-all resize-none"
-      />
+        aria-label="Exported key"
+        class="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-mono whitespace-pre-wrap break-all select-all"
+        >{{ exported.key }}</pre>
       <p v-if="error" class="text-sm text-destructive" role="alert">
         {{ error }}
       </p>
@@ -115,22 +117,7 @@ async function copy() {
         </label>
       </div>
 
-      <div v-if="format === 'ncryptsec'">
-        <label class="text-sm font-medium mb-1.5 block">New password for the backup</label>
-        <!-- Readable on purpose: it has to be written down, and as a second password field it would
-             make browsers offer to save it over the login password. -->
-        <Input
-          v-model="filePassword"
-          type="text"
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-          class="font-mono"
-          data-testid="file-password"
-          :placeholder="`At least ${MIN_KEY_FILE_PASSWORD} characters, not your login password`"
-        />
-      </div>
-      <label v-else class="flex items-start gap-2 text-sm cursor-pointer">
+      <label v-if="format === 'nsec'" class="flex items-start gap-2 text-sm cursor-pointer">
         <input v-model="confirmRaw" type="checkbox" class="mt-1" data-testid="confirm-raw" />
         <span>
           I want the raw key. Whoever gets it can act as me for good, and it cannot be replaced.
@@ -159,6 +146,29 @@ async function copy() {
           data-testid="code"
           @keydown.enter="exportKey"
         />
+        <p class="text-xs text-muted-foreground mt-1">
+          Each code is good for one export. For another, wait for the next code.
+        </p>
+      </div>
+      <div v-if="format === 'ncryptsec'">
+        <label class="text-sm font-medium mb-1.5 block">New password for the backup</label>
+        <!-- Readable on purpose: it has to be written down, and as a second password field it would
+             make browsers offer to save it over the login password. Last on purpose: a text field in
+             front of a password is taken for the user name, and saved with it. -->
+        <Input
+          v-model="filePassword"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          class="font-mono"
+          data-testid="file-password"
+          :placeholder="`At least ${MIN_KEY_FILE_PASSWORD} characters, not your login password`"
+        />
+        <p v-if="samePassword" class="text-xs text-destructive mt-1" data-testid="same-password">
+          Choose another one than your login password: whoever gets hold of the backup could find it
+          out from there.
+        </p>
       </div>
 
       <p v-if="error" class="text-sm text-destructive" role="alert">

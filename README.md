@@ -329,22 +329,24 @@ restart refuses them (the client can ask again).
 
 ## Key export
 
-By default a key that is stored here cannot be taken out again, by anyone. If you need a backup of a key you have
-nowhere else, start the server with `ALLOW_KEY_EXPORT=true` (only that exact word turns it on). The Nsec Keys page then
-shows an **Export** button on each of your own keys.
+By default a key that is stored here cannot be taken out again through the app or its API. If you need a backup of a key
+you have nowhere else, start the server with `ALLOW_KEY_EXPORT=true` (only that exact word turns it on). The Nsec Keys
+page then shows an **Export** button on each of your own keys.
 
-- **Every export asks for your password, and for a code from your authenticator if you use 2FA.** Being signed in is
-  not enough. After 5 failed tries in 15 minutes, exports are refused for the rest of that time.
+- **Every export asks for your password, and for a code from your authenticator app if you have set one up.** Being
+  signed in is not enough, with a passkey either. One code is good for one export. After 5 failed tries, or 20 exports,
+  an account has to wait until 15 minutes have passed since the first of them.
 - **Encrypted (`ncryptsec`, [NIP-49](https://nips.nostr.com/49)) is the default.** You choose a password of at least 12
   characters for the backup. It cannot be your login password: someone who has a copy can go on guessing for as long as
   they like, and must not find your login that way.
 - **Raw (`nsec`) is a separate choice** with its own confirmation. Whoever sees it has the key for good.
-- **Each export, and each refused try, is in the activity log** as `key_export`. If it cannot be recorded, the key is not
-  handed out. The key itself is never logged or stored anywhere.
+- **Each export and each refused password or code is in the activity log** as `key_export` (tries turned away because
+  there were too many are not). If an export cannot be recorded, the key is not handed out. The key itself is never
+  logged, and never stored unencrypted.
 
 What you give up while it is on: normally someone who steals your session can use a key only until you end that session.
-With export on, someone who also knows your password (and has your code) can take the key, and a Nostr key cannot be
-replaced. So use 2FA, make the backup, and turn the setting off again. The server says at startup when it is on.
+With export on, someone who also gets hold of your login can take the key itself, and a Nostr key cannot be replaced. So
+make the backup and turn the setting off again. The server says at startup when it is on.
 
 ## Security
 

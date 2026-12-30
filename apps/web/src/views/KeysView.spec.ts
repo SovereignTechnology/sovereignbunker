@@ -82,8 +82,20 @@ describe('KeysView: taking a key out', () => {
       code: '123456',
       filePassword: 'twelve chars',
     });
-    const shown = w.get('[data-testid="exported-key"]').element as HTMLTextAreaElement;
-    expect(shown.value).toBe('the-encrypted-key');
+    expect(w.get('[data-testid="exported-key"]').text()).toBe('the-encrypted-key');
+    // Browsers write what is in form fields to disk, to restore a tab that was closed.
+    for (const field of w.findAll('input, textarea')) {
+      expect((field.element as HTMLInputElement).value).not.toContain('the-encrypted-key');
+    }
+  });
+
+  it('does not send the login password as the password of the backup', async () => {
+    const w = await mountView({ enabled: true, needsCode: false });
+    await exportButtons(w)[0]!.trigger('click');
+    await type(w, 'login-password', 'one and the same');
+    await type(w, 'file-password', 'one and the same');
+    expect(w.find('[data-testid="same-password"]').exists()).toBe(true);
+    expect(disabled(w)).toBe(true);
   });
 
   it('shows the raw key only after it was picked and confirmed', async () => {
@@ -123,7 +135,7 @@ describe('KeysView: taking a key out', () => {
     expect(disabled(w)).toBe(true);
   });
 
-  it('forgets the key when it is closed, and opens empty for the next', async () => {
+  it('takes the key off the page when it is closed, and opens empty for the next', async () => {
     const w = await mountView({ enabled: true, needsCode: false });
     await exportButtons(w)[0]!.trigger('click');
     await type(w, 'login-password', 'login pw');

@@ -208,8 +208,8 @@ export function deploymentWarnings(
   const warnings: string[] = [];
   if (env.ALLOW_KEY_EXPORT) {
     warnings.push(
-      'ALLOW_KEY_EXPORT is on: whoever has an account password (and code, with 2FA) can take its ' +
-        'keys out of this server. Turn it off again when you have your backup.',
+      'ALLOW_KEY_EXPORT is on: accounts can take their keys out of this server. Turn it off again ' +
+        'when you have your backup.',
     );
   }
   if (env.PUBLIC_BASE_URL && !env.TRUST_PROXY) {
