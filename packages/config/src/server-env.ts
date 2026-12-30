@@ -110,6 +110,17 @@ export const serverEnvSchema = z
       .transform((s) => s !== 'false' && s !== '0'),
 
     /**
+     * Whether an account may export its own keys. Only the exact word "true" turns it on: anything
+     * else, a typo included, leaves keys where they are. Off, no login and no stolen session can take
+     * a key out of this server, whatever it knows.
+     */
+    ALLOW_KEY_EXPORT: z
+      .string()
+      .optional()
+      .default('false')
+      .transform((s) => s === 'true'),
+
+    /**
      * When "true", "1", or "yes", trust X-Forwarded-For / X-Real-IP from a reverse proxy (e.g. Caddy).
      * Enables correct client IP for sessions and throttling. Only enable when the app is behind a proxy
      * that sets these headers; do not enable if clients can reach the app directly.
@@ -185,14 +196,22 @@ export const serverEnvSchema = z
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
 
 /**
- * Things worth a line in the log at startup that are not errors. Today: asking needs the operator's
- * browser to reach this app through a proxy, and without TRUST_PROXY every caller behind that proxy
- * shares the proxy's address, so one rate-limit bucket (one noisy client then locks out the page).
+ * Things worth a line in the log at startup that are not errors. Key export is on: meant for the day
+ * a backup is made, and easily forgotten. And asking needs the operator's browser to reach this app
+ * through a proxy, and without TRUST_PROXY every caller behind that proxy shares the proxy's address,
+ * so one rate-limit bucket (one noisy client then locks out the page).
  */
 export function deploymentWarnings(
-  env: Pick<ServerEnv, 'PUBLIC_BASE_URL' | 'TRUST_PROXY'>,
+  env: Pick<ServerEnv, 'PUBLIC_BASE_URL' | 'TRUST_PROXY'> &
+    Partial<Pick<ServerEnv, 'ALLOW_KEY_EXPORT'>>,
 ): string[] {
   const warnings: string[] = [];
+  if (env.ALLOW_KEY_EXPORT) {
+    warnings.push(
+      'ALLOW_KEY_EXPORT is on: accounts can take their keys out of this server. Turn it off again ' +
+        'when you have your backup.',
+    );
+  }
   if (env.PUBLIC_BASE_URL && !env.TRUST_PROXY) {
     warnings.push(
       'PUBLIC_BASE_URL is set but TRUST_PROXY is false: behind a reverse proxy every caller shares ' +
@@ -211,6 +230,9 @@ export interface ApprovalConfig {
   ttlMs: number;
   publicBaseUrl?: string;
 }
+
+/** Nest DI token for {@link ServerEnv.ALLOW_KEY_EXPORT}. */
+export const KEY_EXPORT_ENABLED_INJECTION_TOKEN = 'KEY_EXPORT_ENABLED' as const;
 
 /** Nest DI token for {@link ServerEnv.NOSTR_DEFAULT_RELAYS} (effective default relay URLs). */
 export const NOSTR_DEFAULT_RELAYS_INJECTION_TOKEN = 'NOSTR_DEFAULT_RELAYS' as const;

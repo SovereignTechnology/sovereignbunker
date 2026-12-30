@@ -12,6 +12,7 @@ import { BunkerController } from '../../bunker/bunker.controller.js';
 import { ApprovalsController } from '../../bunker/approvals.controller.js';
 import { LoggingController } from '../../logging/logging.controller.js';
 import { EventsController } from '../../events/events.controller.js';
+import { KeyExportController } from '../../key-export/key-export.controller.js';
 
 type Controller = abstract new (...args: never[]) => object;
 type Req = { ip: string; headers: Record<string, string> };
@@ -24,6 +25,7 @@ const CONTROLLERS: Controller[] = [
   ApprovalsController,
   LoggingController,
   EventsController,
+  KeyExportController,
 ];
 
 /** Every route that checks a credential a caller could guess, and nothing else. */
@@ -40,6 +42,7 @@ const CREDENTIAL_ROUTES = [
   'AuthController.passkeyLoginVerify',
   'AuthController.deletePasskey',
   'UsersController.changePassword',
+  'KeyExportController.exportKey',
 ].sort();
 
 function handler(controller: Controller, name: string): (...args: unknown[]) => unknown {

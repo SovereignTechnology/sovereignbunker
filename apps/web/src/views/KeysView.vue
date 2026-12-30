@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import { useStore } from '@nanostores/vue';
-import { Key, Star, Trash2, Pencil, RefreshCw } from '@lucide/vue';
+import { Download, Key, Star, Trash2, Pencil, RefreshCw } from '@lucide/vue';
+import type { KeyExportStatusDto } from '@bunker46/shared-types';
 import { api } from '@/lib/api';
 import { useUiStore, $ui } from '@/stores/ui';
 import { useFormatting } from '@/composables/useFormatting';
@@ -11,6 +12,7 @@ import Card from '@/components/ui/Card.vue';
 import Badge from '@/components/ui/Badge.vue';
 import Input from '@/components/ui/Input.vue';
 import PubkeyDisplay from '@/components/PubkeyDisplay.vue';
+import KeyExportPanel from '@/components/KeyExportPanel.vue';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -55,6 +57,24 @@ const renameLabel = ref('');
 const renameError = ref('');
 const renaming = ref(false);
 
+// --- Export (only on a server that allows it) ---
+const exportStatus = ref<KeyExportStatusDto>({ enabled: false, needsCode: false });
+const exportingKeyId = ref<string | null>(null);
+
+async function openExport(id: string) {
+  // Asked again: 2FA may have been turned on since the page was opened.
+  await loadExportStatus();
+  if (exportStatus.value.enabled) exportingKeyId.value = id;
+}
+
+async function loadExportStatus() {
+  try {
+    exportStatus.value = await api.get<KeyExportStatusDto>('/key-export');
+  } catch {
+    exportStatus.value = { enabled: false, needsCode: false };
+  }
+}
+
 // --- Delete confirmation ---
 const deleteConfirmOpen = ref(false);
 const deleteTargetId = ref<string | null>(null);
@@ -67,7 +87,7 @@ const uiState = useStore($ui);
 const { formatDate } = useFormatting();
 
 onMounted(async () => {
-  await loadKeys();
+  await Promise.all([loadKeys(), loadExportStatus()]);
 });
 
 async function loadKeys() {
@@ -248,7 +268,9 @@ function setDefault(id: string) {
       <h2 class="text-lg font-semibold mb-2">Import Nsec Key</h2>
       <p class="text-sm text-muted-foreground mb-4">
         Enter your nsec (bech32 <code class="text-primary">nsec1...</code> or 64-character hex). The
-        key is encrypted at rest and never leaves the server.
+        key is encrypted at rest<template v-if="!exportStatus.enabled">
+          and never leaves the server </template
+        >.
       </p>
       <div class="space-y-3">
         <div>
@@ -404,6 +426,15 @@ function setDefault(id: string) {
               Rename
             </Button>
             <Button
+              v-if="exportStatus.enabled && exportingKeyId !== key.id"
+              variant="ghost"
+              size="sm"
+              @click="openExport(key.id)"
+            >
+              <Download class="w-4 h-4 mr-1.5 shrink-0" />
+              Export
+            </Button>
+            <Button
               variant="ghost"
               size="sm"
               class="text-destructive hover:text-destructive"
@@ -414,6 +445,12 @@ function setDefault(id: string) {
             </Button>
           </div>
         </div>
+        <KeyExportPanel
+          v-if="exportingKeyId === key.id"
+          :key-id="key.id"
+          :needs-code="exportStatus.needsCode"
+          @close="exportingKeyId = null"
+        />
       </Card>
     </div>
   </div>
