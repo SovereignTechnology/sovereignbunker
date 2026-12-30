@@ -35,8 +35,8 @@ export class TotpService {
     return result.valid;
   }
 
-  async enableTotp(userId: string, secret: string) {
+  async enableTotp(userId: string, secret: string, recoveryCodeHashes: string[]) {
     const encryptedSecret = this.encryption.encryptFor('totp', secret);
-    await this.usersService.updateTotpSecret(userId, encryptedSecret);
+    await this.usersService.enableTotp(userId, encryptedSecret, recoveryCodeHashes);
   }
 }

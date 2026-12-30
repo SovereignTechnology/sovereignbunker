@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UsersService } from '../users/users.service.js';
 import { TotpService } from './totp.service.js';
+import { RecoveryCodesService } from './recovery-codes.service.js';
 import { randomBytes, createHmac } from 'node:crypto';
 
 interface JwtPayload {
@@ -21,6 +22,7 @@ export class AuthService {
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     private readonly totpService: TotpService,
+    private readonly recoveryCodes: RecoveryCodesService,
     @Inject('REFRESH_TOKEN_SECRET') private readonly refreshTokenSecret: string,
   ) {}
 
@@ -109,6 +111,32 @@ export class AuthService {
     if (!valid) throw new UnauthorizedException('Invalid TOTP code');
 
     return this.createTokens(user.id, user.username, true, sessionContext, user.role, true);
+  }
+
+  /**
+   * The second factor for someone who lost their authenticator. The caller has passed the password
+   * step (this is only reached with the token that `login` hands out), as with a TOTP code.
+   */
+  async verifyRecoveryCode(
+    userId: string,
+    code: string,
+    sessionContext?: { ipAddress?: string; userAgent?: string },
+  ) {
+    const user = await this.usersService.findById(userId);
+    if (!user.totpEnabled) throw new ForbiddenException('TOTP not enabled');
+
+    const recoveryCodesLeft = await this.recoveryCodes.use(user.id, code, sessionContext);
+    if (recoveryCodesLeft === null) throw new UnauthorizedException('Invalid recovery code');
+
+    const tokens = await this.createTokens(
+      user.id,
+      user.username,
+      true,
+      sessionContext,
+      user.role,
+      true,
+    );
+    return { ...tokens, recoveryCodesLeft };
   }
 
   async refreshTokens(

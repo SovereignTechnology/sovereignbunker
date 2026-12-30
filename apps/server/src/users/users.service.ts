@@ -112,17 +112,39 @@ export class UsersService {
     });
   }
 
+  /** Store the same TOTP secret under another key. Never turns TOTP back on if it was just turned off. */
   async updateTotpSecret(userId: string, encryptedSecret: string): Promise<void> {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { totpSecret: encryptedSecret, totpEnabled: true },
+    await this.prisma.user.updateMany({
+      where: { id: userId, totpEnabled: true },
+      data: { totpSecret: encryptedSecret },
+    });
+  }
+
+  /** Turn TOTP on together with its recovery codes: one never exists without the other. */
+  async enableTotp(
+    userId: string,
+    encryptedSecret: string,
+    recoveryCodeHashes: string[],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { totpSecret: encryptedSecret, totpEnabled: true },
+      });
+      await tx.recoveryCode.deleteMany({ where: { userId } });
+      await tx.recoveryCode.createMany({
+        data: recoveryCodeHashes.map((codeHash) => ({ userId, codeHash })),
+      });
     });
   }
 
   async disableTotp(userId: string): Promise<void> {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { totpSecret: null, totpEnabled: false },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { totpSecret: null, totpEnabled: false },
+      });
+      await tx.recoveryCode.deleteMany({ where: { userId } });
     });
   }
 

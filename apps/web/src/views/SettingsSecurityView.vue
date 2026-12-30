@@ -10,6 +10,7 @@ import Button from '@/components/ui/Button.vue';
 import Card from '@/components/ui/Card.vue';
 import Input from '@/components/ui/Input.vue';
 import Badge from '@/components/ui/Badge.vue';
+import RecoveryCodes from '@/components/RecoveryCodes.vue';
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -25,6 +26,12 @@ const totpSuccess = ref('');
 const totpLoading = ref(false);
 // Current password, required by the backend for any change to the second factor.
 const totpPassword = ref('');
+/** Codes the server just made: on the page until the user says they are saved, then gone. */
+const recoveryCodes = ref<string[]>([]);
+/** Turning TOTP on ended this session, so saving the codes is followed by a new sign-in. */
+const signInAfterSaving = ref(false);
+/** How many unused codes the account has; null while unknown. */
+const recoveryCodesLeft = ref<number | null>(null);
 
 // Passkey state
 interface Passkey {
@@ -62,6 +69,7 @@ const revokeOthersLoading = ref(false);
 
 onMounted(async () => {
   if (auth.user) totpEnabled.value = auth.user.totpEnabled;
+  if (totpEnabled.value) await loadRecoveryCodesLeft();
   await loadPasskeys();
   await loadSessions();
 });
@@ -72,6 +80,42 @@ async function loadPasskeys() {
   } catch {
     // silent
   }
+}
+
+// Recovery codes
+async function loadRecoveryCodesLeft() {
+  try {
+    recoveryCodesLeft.value = (await api.get<{ left: number }>('/auth/totp/recovery-codes')).left;
+  } catch {
+    recoveryCodesLeft.value = null;
+  }
+}
+
+async function newRecoveryCodes() {
+  totpError.value = '';
+  totpSuccess.value = '';
+  totpLoading.value = true;
+  try {
+    const res = await api.post<{ recoveryCodes: string[] }>('/auth/totp/recovery-codes', {
+      password: totpPassword.value,
+    });
+    totpPassword.value = '';
+    recoveryCodes.value = res.recoveryCodes;
+  } catch (err) {
+    totpError.value = err instanceof Error ? err.message : 'Failed to make new recovery codes';
+  } finally {
+    totpLoading.value = false;
+  }
+}
+
+async function recoveryCodesSaved() {
+  recoveryCodes.value = [];
+  if (signInAfterSaving.value) {
+    await auth.logout();
+    router.push({ path: '/login', query: { totpEnabled: '1' } });
+    return;
+  }
+  await loadRecoveryCodesLeft();
 }
 
 // TOTP
@@ -94,6 +138,7 @@ async function confirmTotp() {
       success: boolean;
       message?: string;
       requireReauth?: boolean;
+      recoveryCodes?: string[];
     }>('/auth/totp/enable', {
       secret: totpSetup.value.secret,
       code: totpCode.value,
@@ -103,9 +148,13 @@ async function confirmTotp() {
       totpSetup.value = null;
       totpCode.value = '';
       totpPassword.value = '';
-      if (res.requireReauth) {
-        await auth.logout();
-        router.push({ path: '/login', query: { totpEnabled: '1' } });
+      signInAfterSaving.value = res.requireReauth === true;
+      if (res.recoveryCodes?.length) {
+        recoveryCodes.value = res.recoveryCodes;
+        return;
+      }
+      if (signInAfterSaving.value) {
+        await recoveryCodesSaved();
         return;
       }
       totpEnabled.value = true;
@@ -128,6 +177,7 @@ async function disableTotp() {
   try {
     await api.delete('/auth/totp', { password: totpPassword.value });
     totpEnabled.value = false;
+    recoveryCodesLeft.value = null;
     totpSuccess.value = 'Two-factor authentication has been disabled.';
     totpPassword.value = '';
     if (auth.user) auth.setUser({ ...auth.user, totpEnabled: false });
@@ -295,8 +345,14 @@ async function handleChangePassword() {
             {{ totpSuccess }}
           </div>
 
+          <RecoveryCodes
+            v-if="recoveryCodes.length > 0"
+            :codes="recoveryCodes"
+            @saved="recoveryCodesSaved"
+          />
+
           <!-- Setup flow -->
-          <div v-if="totpSetup">
+          <div v-else-if="totpSetup">
             <p class="text-sm text-muted-foreground mb-3">
               Scan this QR code with your authenticator app, then enter the 6-digit code to confirm.
             </p>
@@ -330,17 +386,33 @@ async function handleChangePassword() {
 
           <!-- Enabled state -->
           <div v-else-if="totpEnabled" class="space-y-2">
+            <p
+              v-if="recoveryCodesLeft !== null"
+              data-testid="recovery-codes-left"
+              class="text-sm"
+              :class="recoveryCodesLeft < 3 ? 'text-destructive' : 'text-muted-foreground'"
+            >
+              Recovery codes left: {{ recoveryCodesLeft }}. New codes replace the old ones.
+            </p>
+            <p class="text-sm text-muted-foreground">
+              Lost your authenticator? Disable TOTP, then set it up again with the new one.
+            </p>
             <Input
               id="totp-disable-password"
               v-model="totpPassword"
               type="password"
-              placeholder="Current password to disable TOTP"
+              placeholder="Current password to change two-factor settings"
               autocomplete="current-password"
               aria-describedby="totp-disable-error"
             />
-            <Button variant="destructive" :loading="totpLoading" @click="disableTotp">
-              Disable TOTP
-            </Button>
+            <div class="flex gap-3">
+              <Button variant="outline" :loading="totpLoading" @click="newRecoveryCodes">
+                New recovery codes
+              </Button>
+              <Button variant="destructive" :loading="totpLoading" @click="disableTotp">
+                Disable TOTP
+              </Button>
+            </div>
             <p
               v-if="totpError"
               id="totp-disable-error"
