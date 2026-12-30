@@ -63,7 +63,8 @@ What it does:
   alone keeps them: if someone else may have the list, make new codes after signing in.
 - **Leaves passkeys alone** and says how many there are. A passkey signs in without a password or a TOTP
   code: if one may be in the wrong hands, sign in and delete it under _Settings → Security_.
-- **Does not touch keys or connections.** Connected apps keep signing.
+- **Does not touch keys or connections.** Connected apps keep signing. If someone else may have been in the
+  account, look through _Connections_ after signing in and delete any you do not know.
 - **Leaves a record**, `account_recovery`, in the account's activity log: that a password was set or TOTP was
   turned off, never the password.
 
